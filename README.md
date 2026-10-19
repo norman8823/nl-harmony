@@ -81,10 +81,30 @@ Wait for the installer to finish.
 Still in the same terminal, paste:
 
 ```bash
-~/.local/share/harmony/venv/bin/nlh companion
+~/.local/share/harmony/venv/bin/harmony
 ```
 
 A browser window opens. Click **Tasks** to see your board. Leave this terminal running.
+
+For future launches, the installer also provides the short command `harmony`
+in `~/.local/bin`. With that directory on your `PATH`, run this from the same
+board directory:
+
+```bash
+harmony
+```
+
+To open that board from another directory, use:
+
+```bash
+harmony --project /path/to/board-project
+```
+
+Use the same board directory each time to keep your existing cards. The shortcut
+also accepts `--config`, `--port`, and `--no-browser`; `nlh companion` still works.
+Existing users should update their checkout and rerun `bash install-local.sh`
+to install the shortcut. The installer preserves any existing command named
+`harmony` and prints the full executable path if the short name is unavailable.
 
 **4. Open Codex**
 

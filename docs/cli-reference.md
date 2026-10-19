@@ -8,6 +8,7 @@ A quick reference for the `nlh` command. Run `nlh --help` to see top-level comma
 
 | Command | Purpose |
 |---|---|
+| `harmony` | Launch Companion; use `--project /path/to/board-project` from another directory. |
 | `nlh companion` | Launch the local Observability and Tasks interface. |
 | `nlh doctor --json` | Read-only checks for installed CLIs, Codex connection, and bundled setup skill. It does not verify model authentication. |
 | `nlh inspect <id>` | Print task checkpoints, workflow graph, recorded runs, and evidence summary. |

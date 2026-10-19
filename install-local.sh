@@ -45,16 +45,18 @@ else
 fi
 
 mkdir -p "$bin_dir"
-if [ ! -e "$bin_dir/nlh" ] && [ ! -L "$bin_dir/nlh" ]; then
-  ln -s "$install_dir/venv/bin/nlh" "$bin_dir/nlh"
-elif [ ! -L "$bin_dir/nlh" ] || [ "$(readlink "$bin_dir/nlh")" != "$install_dir/venv/bin/nlh" ]; then
-  printf 'Your existing nlh command was preserved. Use the installed executable below.\n'
-fi
+for cli_command in nlh harmony; do
+  if [ ! -e "$bin_dir/$cli_command" ] && [ ! -L "$bin_dir/$cli_command" ]; then
+    ln -s "$install_dir/venv/bin/$cli_command" "$bin_dir/$cli_command"
+  elif [ ! -L "$bin_dir/$cli_command" ] || [ "$(readlink "$bin_dir/$cli_command")" != "$install_dir/venv/bin/$cli_command" ]; then
+    printf 'Your existing %s command was preserved. Use the installed executable below.\n' "$cli_command"
+  fi
+done
 printf '\nLocal Harmony is installed. Restart already-open Codex sessions once.\n'
-printf 'Start Companion with your existing board directory:\n  %q --project /path/to/board-project companion\n' "$install_dir/venv/bin/nlh"
+printf 'Start Companion with your existing board directory:\n  %q --project /path/to/board-project\n' "$install_dir/venv/bin/harmony"
 printf 'Then use ordinary Codex CLI in any repository on this computer.\n'
 printf 'The task-intake hook uses the installed executable directly; no shell activation is needed.\n'
 case ":$PATH:" in
   *":$bin_dir:"*) ;;
-  *) printf 'To use the short nlh command, add this directory to your shell PATH: %s\n' "$bin_dir" ;;
+  *) printf 'To use the short harmony and nlh commands, add this directory to your shell PATH: %s\n' "$bin_dir" ;;
 esac

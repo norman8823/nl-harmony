@@ -444,6 +444,22 @@ def cmd_task(project: dict[str, Any], args: argparse.Namespace) -> int:
 
 
 
+def companion_main(argv: list[str] | None = None) -> int:
+    """Installed `harmony` shortcut, using the same project resolution as `nlh`."""
+    parser = argparse.ArgumentParser(prog="harmony", description="Launch Harmony Companion")
+    parser.add_argument("--version", action="version", version=f"harmony {__version__}")
+    parser.add_argument("--project", type=Path, help="board project directory (default: cwd)")
+    parser.add_argument("--config", type=Path, help=f"explicit {CONFIG_NAME}")
+    parser.add_argument("--port", type=int, help="default: board.port or 8765; 0 picks a free port")
+    parser.add_argument("--no-browser", action="store_true", help="do not open a browser")
+    args = parser.parse_args(argv)
+    try:
+        return cmd_companion(resolve_project(args.project, args.config), args)
+    except ConfigError as exc:
+        print(f"harmony: {exc}", file=sys.stderr)
+        return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="nlh", description="Harmony by NL Intelligence")
     parser.add_argument("--version", action="version", version=f"nlh {__version__}")

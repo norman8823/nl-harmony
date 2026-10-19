@@ -13,6 +13,7 @@ dependencies = []
 
 [project.scripts]
 nlh = "harmony.cli:main"
+harmony = "harmony.cli:companion_main"
 
 [tool.setuptools]
 packages = ["harmony"]
