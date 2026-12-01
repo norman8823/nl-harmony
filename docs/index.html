@@ -6,7 +6,7 @@
   <meta name="description" content="Harmony coordinates Claude Code and OpenAI Codex, with local task management, independent review and observability.">
   <title>Harmony — NL Intelligence</title>
   <style>
-    :root { color-scheme: light; --ink: #202124; --muted: #62636b; --paper: #faf9f7; --line: #dedde0; --accent: #252b38; }
+    :root { color-scheme: light; --ink: #202124; --muted: #62636b; --paper: #f8f7f3; --line: #dedbd5; --accent: #252b38; }
     * { box-sizing: border-box; } body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.6 system-ui, sans-serif; }
     main, nav, footer { max-width: 980px; margin: auto; padding: 0 24px; } nav { display: flex; align-items: center; justify-content: space-between; padding-top: 25px; padding-bottom: 25px; border-bottom: 1px solid var(--line); } a { color: var(--accent); } nav a { text-decoration: none; font-weight: 600; } .brand { color: var(--ink); letter-spacing: -.03em; font-weight: 750; } .hero { padding: 65px 0 36px; max-width: 760px; } .eyebrow { color: var(--accent); font-size: 13px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; } h1 { font-size: clamp(36px, 6vw, 62px); line-height: 1.08; letter-spacing: -.055em; margin: 14px 0 20px; } h2 { letter-spacing: -.035em; margin: 0 0 10px; } p { color: var(--muted); } .hero p { font-size: 20px; } .install { background: white; border: 1px solid var(--line); padding: 26px; border-radius: 12px; } .prompt { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 16px; background: #eeedf0; border-radius: 8px; } pre { flex: 1 1 360px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font-size: 14px; } button { border: 0; border-radius: 7px; padding: 11px 16px; background: var(--accent); color: white; cursor: pointer; font-weight: 650; } button:focus-visible, a:focus-visible { outline: 3px solid #b87b38; outline-offset: 3px; } .small { font-size: 14px; } figure { margin: 40px 0 28px; } img { width: 100%; height: auto; border: 1px solid var(--line); border-radius: 10px; } figcaption { font-size: 13px; color: var(--muted); margin-top: 8px; } footer { border-top: 1px solid var(--line); margin-top: 35px; padding-top: 22px; padding-bottom: 36px; color: var(--muted); font-size: 14px; }
 
@@ -24,7 +24,7 @@
     .workflow-top .eyebrow { margin:0; }
     .workflow-top button { background:#f0eff2; color:var(--accent); font-size:13px; padding:8px 12px; }
     .workflow-grid { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:16px; margin-top:20px; }
-    .step { position:relative; border:1px solid var(--line); border-radius:8px; padding:13px 11px; background:#f7f6f5; min-height:114px; transition:background .25s,border-color .25s,box-shadow .25s; }
+    .step { position:relative; border:1px solid var(--line); border-radius:8px; padding:13px 11px; background:#f5f3ef; min-height:114px; transition:background .25s,border-color .25s,box-shadow .25s; }
     .step:not(:last-child)::after { content:'›'; position:absolute; right:-13px; top:36%; color:#9999a1; font-size:22px; font-weight:700; }
     .step small { display:block; font-size:10px; font-weight:750; color:var(--muted); text-transform:uppercase; letter-spacing:.06em; }
     .step strong { display:block; font-size:15px; line-height:1.25; margin:8px 0; }
@@ -62,6 +62,37 @@
     .correction.active { background:#fff3e9; border:1px dashed #b65c32; border-radius:6px; padding:8px; }
     @keyframes return-pulse { 50% { transform:translateY(-3px); box-shadow:0 0 0 3px #e1a07b55; } }
     @media(prefers-reduced-motion:reduce) { .workflow-grid .step,.correction { transition:none; } .step.returning { animation:none; } }
+
+    .workflow { background:#fcfbf8; padding:24px; }
+    .workflow-diagram { position:relative; padding-top:49px; }
+    .workflow-grid { margin-top:0; gap:16px; }
+    .workflow-grid .step { padding:14px 12px 16px; min-height:158px; border-radius:10px; background:#f3f1ed; border:1px solid #d9d6d0; }
+    .step[data-stage="plan"],.step[data-stage="review"] { background:#fff; border-color:#cfd6e1; }
+    .step[data-stage="implement"] { background:#fff0e7; border-color:#e7c1ae; }
+    .step[data-stage="done"] { background:#f4f2ee; border-color:#cac5be; }
+    .step .provider { display:flex; align-items:center; gap:6px; min-height:28px; white-space:nowrap; font-size:10px; letter-spacing:.075em; }
+    .step .provider span { display:inline; font:inherit; color:inherit; }
+    .step .provider-logo { width:24px; height:24px; flex-shrink:0; color:#17191c; }
+    .step .claude-logo { color:#bb6032; }
+    .step[data-stage="plan"] .provider,.step[data-stage="review"] .provider { color:#2b5990; }
+    .step[data-stage="implement"] .provider { color:#a74e26; }
+    .stage-icon { font-size:18px!important; line-height:1; color:#494952!important; }
+    .step strong { font-size:18px; letter-spacing:-.035em; margin:9px 0; }
+    .step > span { font-size:12px; line-height:1.55; }
+    .step:not(:last-child)::after { content:'➜'; right:-16px; top:39%; font-size:16px; color:#85838b; }
+    .return-arc { position:absolute; left:40%; width:40%; top:0; height:52px; opacity:1; transition:opacity .45s; color:#a74e26; text-align:center; font-size:12px; }
+    .return-arc svg { position:absolute; inset:0; width:100%; height:100%; }
+    .return-arc span { position:relative; padding:0 5px; background:#fcfbf8; }
+    .workflow.animating .return-arc:not(.revealed),.workflow.animating .investigator-branch:not(.revealed) { opacity:0; }
+    .return-arc.active path:not(#return-arrow path) { stroke-width:3; }
+    .investigator-branch { margin:0 12% 0 40%; font-size:12px; opacity:1; transition:opacity .4s; }
+    .branch-line { height:22px; border-left:1px dashed #9098a7; border-right:1px dashed #9098a7; width:48%; margin:0 auto; }
+    .investigator-card { border:1px dashed #aebed5; border-radius:9px; padding:12px 14px; background:#f3f6fb; }
+    .investigator-card strong { display:block; color:#252b38; font-size:14px; }
+    .investigator-card span { color:var(--muted); }
+    .workflow-status { background:#f2efea; }
+    @media(max-width:760px) { .workflow-diagram { padding-top:0; } .workflow-grid { grid-template-columns:1fr; } .workflow-grid .step { min-height:0; padding:16px; } .step:not(:last-child)::after { content:'↓'; top:auto; right:50%; bottom:-18px; } .return-arc { position:relative; left:auto; width:auto; height:25px; margin-bottom:10px; } .return-arc svg { display:none; } .return-arc span::before { content:'↶ '; } .investigator-branch { margin:0; } }
+    @media(prefers-reduced-motion:reduce) { .return-arc,.investigator-branch { transition:none; } }
   </style>
 </head>
 <body>
@@ -79,14 +110,20 @@
       <p>Define the work, approve its execution, and coordinate implementation, validation and independent review.</p>
       <div class="workflow" aria-label="Illustrative Harmony task workflow">
         <div class="workflow-top"><p class="eyebrow">Example: dashboard accessibility checks</p><button id="workflow-toggle" type="button">Pause animation</button></div>
-        <div class="workflow-grid">
-          <div class="step" data-stage="plan"><small>Task / Codex</small><strong>Define &amp; plan</strong><span>Scope and acceptance criteria</span></div>
-          <div class="step" data-stage="approve"><small>Human gate</small><strong>Approve</strong><span>Review execution terms</span></div>
-          <div class="step" data-stage="implement"><small>Claude</small><strong>Implement</strong><span>Write code and run tests</span></div>
-          <div class="step" data-stage="review"><small>Codex</small><strong>Review</strong><span>Independent review and validation</span></div>
-          <div class="step" data-stage="done"><small>Verified</small><strong>Complete</strong><span>Required checks pass</span></div>
+        <div class="workflow-diagram">
+          <div class="return-arc" id="correction" aria-label="Corrections return from Codex to Claude">
+            <svg viewBox="0 0 320 52" preserveAspectRatio="none" aria-hidden="true"><defs><marker id="return-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5L0 7Z" fill="#b65c32"/></marker></defs><path d="M274 44 Q160 -14 46 44" fill="none" stroke="#b65c32" stroke-width="1.8" marker-end="url(#return-arrow)"/></svg>
+            <span>Corrections</span>
+          </div>
+          <div class="workflow-grid">
+            <div class="step" data-stage="plan"><small class="provider"><svg aria-hidden="true" class="provider-logo codex-logo" fill="currentColor" fill-rule="evenodd" height="1em" style="flex:none;line-height:1" viewBox="0 0 24 24" width="1em" xmlns="http://www.w3.org/2000/svg"><title>OpenAI</title><path d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"></path></svg><span>CODEX</span></small><strong>Define &amp; plan</strong><span>Scope and acceptance criteria<br>Proposed approach</span></div>
+            <div class="step" data-stage="approve"><small class="provider human-label"><span class="stage-icon">✓</span><span>HUMAN GATE</span></small><strong>Approve</strong><span>Review the scope, limits and execution terms</span></div>
+            <div class="step" data-stage="implement"><small class="provider"><svg aria-hidden="true" class="provider-logo claude-logo" fill="currentColor" fill-rule="evenodd" height="1em" style="flex:none;line-height:1" viewBox="0 0 24 24" width="1em" xmlns="http://www.w3.org/2000/svg"><title>Claude</title><path d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"></path></svg><span>CLAUDE</span></small><strong>Implement</strong><span>Write and modify code<br>Run targeted tests<br>Address review findings</span></div>
+            <div class="step" data-stage="review"><small class="provider"><svg aria-hidden="true" class="provider-logo codex-logo" fill="currentColor" fill-rule="evenodd" height="1em" style="flex:none;line-height:1" viewBox="0 0 24 24" width="1em" xmlns="http://www.w3.org/2000/svg"><title>OpenAI</title><path d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"></path></svg><span>CODEX</span></small><strong>Review</strong><span>Independent, fresh context<br>Validate against criteria</span></div>
+            <div class="step" data-stage="done"><small class="provider"><span class="stage-icon">✓</span><span>VERIFIED</span></small><strong>Complete</strong><span>Required checks pass<br>Outcome recorded</span></div>
+          </div>
+          <div class="investigator-branch" id="investigators"><div class="branch-line" aria-hidden="true"></div><div class="investigator-card"><strong>Investigators (optional)</strong><span>Read-only research alongside implementation, with findings returned to review.</span></div></div>
         </div>
-        <div class="correction" id="correction">← Corrections: Codex sends findings back to Claude</div>
         <p class="workflow-status" id="workflow-status">Define the task and its acceptance criteria.</p>
       </div>
     </section>
@@ -147,6 +184,7 @@
         el.classList.toggle('returning', stageIndex === 4 && el.dataset.stage === 'implement');
       });
       correction.classList.toggle('revealed', stageIndex >= 4);
+      document.getElementById('investigators').classList.toggle('revealed', stageIndex >= 2);
       correction.classList.toggle('active', stageIndex === 4);
       document.getElementById('workflow-status').textContent = text;
     }
