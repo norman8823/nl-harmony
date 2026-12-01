@@ -20,7 +20,7 @@
     .section h2 { font-size: clamp(25px, 4vw, 34px); line-height:1.2; }
     .section > p { max-width: 740px; }
     .workflow { margin:28px 0 0; padding:22px; background:#fff; border:1px solid var(--line); border-radius:12px; }
-    .workflow-top { display:flex; justify-content:flex-end; gap:10px; align-items:center; flex-wrap:wrap; }
+    .workflow-top { display:flex; justify-content:space-between; gap:10px; align-items:center; flex-wrap:wrap; }
     .workflow-top .eyebrow { margin:0; }
     .workflow-top button { background:#f0eff2; color:var(--accent); font-size:13px; padding:8px 12px; }
     .workflow-grid { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:16px; margin-top:20px; }
@@ -97,6 +97,7 @@
     @media(max-width:760px) { .workflow-diagram { padding-top:0; } .return-arc { top:0; } .return-arc span { position:static; transform:none; } }
     .workflow-grid .step[data-stage="done"] { background:#e7f3eb; border-color:#a2c9ae; }
     .step[data-stage="done"] .provider,.step[data-stage="done"] .stage-icon { color:#26734b!important; }
+    .diagram-title { margin:0; font-size:19px; font-weight:700; letter-spacing:-.025em; }
   </style>
 </head>
 <body>
@@ -113,7 +114,7 @@
       <h2 id="workflow-heading">From task to verified code</h2>
       <p>Define the work, approve its execution, and coordinate implementation, validation and independent review.</p>
       <div class="workflow" aria-label="Illustrative Harmony task workflow">
-        <div class="workflow-top"><button id="workflow-toggle" type="button">Pause animation</button></div>
+        <div class="workflow-top"><h3 class="diagram-title">The Harmony workflow</h3><button id="workflow-toggle" type="button">Pause animation</button></div>
         <div class="workflow-diagram">
           <div class="return-arc" id="correction" aria-label="Corrections return from Codex to Claude">
             <svg viewBox="0 0 320 52" preserveAspectRatio="none" aria-hidden="true"><defs><marker id="return-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5L0 7Z" fill="#b65c32"/></marker></defs><path d="M274 44 Q160 -14 46 44" fill="none" stroke="#b65c32" stroke-width="1.8" marker-end="url(#return-arrow)"/></svg>
