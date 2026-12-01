@@ -83,7 +83,6 @@
     .return-arc svg { position:absolute; inset:0; width:100%; height:100%; }
     .return-arc span { position:relative; padding:0 5px; background:#fcfbf8; }
     .workflow.animating .return-arc:not(.revealed),.workflow.animating .investigator-branch:not(.revealed) { opacity:0; }
-    .return-arc.active path:not(#return-arrow path) { stroke-width:3; }
     .investigator-branch { margin:0 12% 0 40%; font-size:12px; opacity:1; transition:opacity .4s; }
     .branch-line { height:22px; border-left:1px dashed #9098a7; border-right:1px dashed #9098a7; width:48%; margin:0 auto; }
     .investigator-card { border:1px dashed #aebed5; border-radius:9px; padding:12px 14px; background:#f3f6fb; }
@@ -139,6 +138,7 @@
         <article class="feature"><h3>Pick up where you left off.</h3><p>Preserve decisions, acceptance criteria and checkpoints across sessions. Give your agents the context they need to continue where they left off.</p></article>
         <article class="feature"><h3>Know where your tokens go.</h3><p>See model-level token consumption, cache utilization, provider allowances and execution history. Understand the resources behind every task.</p></article>
         <article class="feature"><h3>Stay in control.</h3><p>Set execution limits, review outcomes and approve important decisions. Harmony's execution harness keeps work within defined scope and validation requirements.</p></article>
+        <article class="feature"><h3>Make context count.</h3><p>Load relevant files, pass focused review findings between agents, and summarize noisy command output. Keep unnecessary repetition out of the model’s working context.</p></article>
       </div>
     </section>
     <section class="section companion" aria-labelledby="companion-heading">
@@ -187,7 +187,6 @@
         el.classList.toggle('connected', i < revealedCount - 1);
       });
       correction.classList.toggle('revealed', stageIndex >= 4);
-      correction.classList.toggle('active', stageIndex === 4);
       document.getElementById('workflow-status').textContent = text;
     }
     function play() {
