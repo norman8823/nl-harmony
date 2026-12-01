@@ -121,6 +121,26 @@
     .moving-task { z-index:3; box-shadow:0 3px 12px #0007; }
     .board-demo-caption { padding:8px 2px 0; color:#aaa; font-size:11px; }
     @media(max-width:760px) { .board-demo { padding:10px; } }
+
+    .board-lanes { min-width:820px; height:590px; grid-template-rows:minmax(0,1fr); align-items:stretch; }
+    .board-lane { height:100%; min-height:0; padding:8px; }
+    .board-card { padding:9px 8px; }
+    .board-card-top { display:flex; gap:4px; flex-wrap:wrap; align-items:center; justify-content:space-between; margin-bottom:4px; }
+    .board-card .task-no { margin:0; }
+    .card-badge { font-size:9px; line-height:1.25; border:1px solid #444; border-radius:10px; padding:2px 5px; color:#c9b489; white-space:nowrap; }
+    .board-lane[data-lane="done"] .card-badge { color:#83d18c; border-color:#35543d; background:#202b22; }
+    .board-lane[data-lane="progress"] .card-badge { color:#83adfa; border-color:#3c4f72; }
+    .board-lane[data-lane="blocked"] .card-badge { color:#e4a956; border-color:#6b4b27; }
+    .board-card-actions { display:flex; flex-wrap:wrap; gap:4px; margin-top:8px; }
+    .mini-action { display:inline-block; background:#1b1b1b; border:1px solid #363636; border-radius:4px; color:#ddd; padding:3px 5px; font-size:10px; line-height:1.2; white-space:nowrap; }
+    .card-label { color:#888; font-size:9px; text-transform:uppercase; letter-spacing:.04em; margin-top:10px; }
+    .companion .board-card .card-next { color:#ddd; margin:3px 0 0; }
+    .companion .board-card .card-blocker { color:#efb56a; font-style:italic; margin:3px 0 0; }
+    .card-metric { color:#999; font:10px/1.4 ui-monospace,monospace; margin-top:6px; overflow-wrap:anywhere; }
+    .archived-label { float:right; color:#ccc!important; border:1px solid #393939; background:#202020; padding:1px 4px; border-radius:4px; font-size:10px; margin:0!important; }
+    .board-latest { margin-left:auto; color:#85aaf1; font-size:11px; opacity:0; }
+    .board-latest.visible { opacity:1; }
+    .board-demo-head { min-height:30px; }
   </style>
 </head>
 <body>
@@ -173,16 +193,25 @@
       <h2 id="companion-heading">Meet Harmony Companion</h2>
       <p>Two complementary views bring your development workflow and resource consumption together.</p>
       <figure><h3>Tasks:</h3><p>Manage your development pipeline, queue approved work, track progress, and see which tasks need your attention.</p><div class="board-demo" id="atlas-board" aria-label="Illustrative Atlas task board animation">
-      <div class="board-demo-head"><div class="board-project">Project <b>Atlas</b></div><button type="button" id="board-toggle">Pause animation</button></div>
+      <div class="board-demo-head"><div class="board-project">Project <b>Atlas <span aria-hidden="true">⌄</span></b></div><span id="board-latest" class="board-latest">#150 · Completed</span><button type="button" id="board-toggle">Pause animation</button></div>
       <div class="board-scroll"><div class="board-lanes">
-        <div class="board-lane" data-lane="todo"><div class="board-lane-header">To Do <span>3</span></div>
-          <div class="board-card"><span class="task-no">Task #131</span><strong>[P1] Verify scheduled backup jobs</strong><p>Check recent job results and alerts.</p></div>
-          <div class="board-card"><span class="task-no">Task #132</span><strong>[P1] Fix search pagination regression</strong><p>Results repeat on page two.</p></div>
-          <div class="board-card moving-task" id="atlas-moving-task"><span class="task-no">Task #150</span><strong>[P1] Add dashboard accessibility checks</strong><span class="card-state" id="atlas-task-state">Queued</span></div>
+        <div class="board-lane" data-lane="todo"><div class="board-lane-header">To Do <span class="lane-count">4</span></div>
+          <div class="board-card"><div class="board-card-top"><span class="task-no">Task #131</span></div><strong>[P1] Verify scheduled backup jobs</strong><p>Check recent job results and alerts.</p><div class="board-card-actions" aria-hidden="true"><span class="mini-action">Start</span><span class="mini-action">Queue</span><span class="mini-action">Inspect</span><span class="mini-action">Cancel</span></div></div>
+          <div class="board-card"><div class="board-card-top"><span class="task-no">Task #132</span></div><strong>[P1] Fix search pagination regression</strong><p>Results repeat when moving to page two.</p><div class="board-card-actions" aria-hidden="true"><span class="mini-action">Start</span><span class="mini-action">Queue</span><span class="mini-action">Inspect</span><span class="mini-action">Cancel</span></div></div>
+          <div class="board-card"><div class="board-card-top"><span class="task-no">Task #133</span></div><strong>[P2] Add account settings validation</strong><p>Validate inputs and display inline errors.</p><div class="board-card-actions" aria-hidden="true"><span class="mini-action">Start</span><span class="mini-action">Queue</span><span class="mini-action">Inspect</span><span class="mini-action">Cancel</span></div></div>
+          <div class="board-card moving-task" id="atlas-moving-task"><div class="board-card-top"><span class="task-no">Task #150</span><span class="card-badge" id="atlas-task-state">Queued</span></div><strong>[P1] Add dashboard accessibility checks</strong><div id="atlas-task-details"><p>Validate keyboard navigation and accessibility labels.</p></div><div id="atlas-task-actions"><div class="board-card-actions" aria-hidden="true"><span class="mini-action">Start</span><span class="mini-action">Queue</span><span class="mini-action">Inspect</span><span class="mini-action">Cancel</span></div></div></div>
         </div>
-        <div class="board-lane" data-lane="progress"><div class="board-lane-header">In Progress <span>1</span></div><div class="board-card"><span class="task-no">Task #130</span><strong>Add CSV export to reports</strong><p>Implement export and run tests.</p></div></div>
-        <div class="board-lane" data-lane="blocked"><div class="board-lane-header">Blocked <span>1</span></div><div class="board-card"><span class="task-no">Task #134</span><strong>[P1] Fix intermittent API timeout</strong><p>Awaiting approval of revised retry limits.</p></div></div>
-        <div class="board-lane" data-lane="done"><div class="board-lane-header">Done <span>2</span></div><div class="board-card"><span class="task-no">Task #137</span><strong>[P2] Fix empty results handling</strong><span class="card-state">Verified complete</span></div><div class="board-card"><span class="task-no">Task #148</span><strong>[P3] Normalize notification labels</strong><span class="card-state">Verified complete</span></div></div>
+        <div class="board-lane" data-lane="progress"><div class="board-lane-header">In Progress <span class="lane-count">1</span></div>
+          <div class="board-card"><div class="board-card-top"><span class="task-no">Task #130</span></div><strong>Add CSV export to reports</strong><div class="card-label">Next action</div><p class="card-next">Implement export and run tests.</p><div class="card-metric">Elapsed 12m 29s</div><div class="card-metric">Provider runs · 260k tok</div><div class="board-card-actions" aria-hidden="true"><span class="mini-action">Inspect</span><span class="mini-action">Cancel</span></div></div>
+        </div>
+        <div class="board-lane" data-lane="blocked"><div class="board-lane-header">Blocked <span class="lane-count">1</span></div>
+          <div class="board-card"><div class="board-card-top"><span class="task-no">Task #134</span><span class="card-badge">Waiting for approval</span></div><strong>[P1] Fix intermittent API timeout</strong><div class="card-label">Next action</div><p class="card-next">Confirm retry policy before continuing.</p><div class="card-label">Blocker / approval gate</div><p class="card-blocker">Awaiting approval of revised timeout and retry limits.</p><div class="card-metric">Elapsed 1h 10m</div><div class="card-metric">Provider runs · 16.4M tok · 20m 24s</div><div class="board-card-actions" aria-hidden="true"><span class="mini-action">Inspect</span><span class="mini-action">Move to To Do</span><span class="mini-action">Cancel</span></div></div>
+        </div>
+        <div class="board-lane" data-lane="done"><div class="board-lane-header">Done <span class="lane-count">3</span><span class="archived-label">Archived (3)</span></div>
+          <div class="board-card"><div class="board-card-top"><span class="task-no">Task #137</span><span class="card-badge">Verified complete</span></div><strong>[P2] Fix empty results handling</strong><div class="card-metric">Elapsed 11h 29m</div><div class="card-metric">Provider runs · 2.7M tok · 5m 22s</div><div class="board-card-actions" aria-hidden="true"><span class="mini-action">Inspect</span><span class="mini-action">Reopen</span><span class="mini-action">Archive</span></div></div>
+          <div class="board-card"><div class="board-card-top"><span class="task-no">Task #148</span><span class="card-badge">Verified complete</span></div><strong>[P3] Normalize notification labels</strong><div class="card-metric">Elapsed 2m 25s</div><div class="card-metric">Provider runs · 1.0M tok · 2m 23s</div><div class="board-card-actions" aria-hidden="true"><span class="mini-action">Inspect</span><span class="mini-action">Reopen</span><span class="mini-action">Archive</span></div></div>
+          <div class="board-card"><div class="board-card-top"><span class="task-no">Task #163</span><span class="card-badge">Completed by Codex</span></div><strong>Update developer onboarding guide</strong><div class="board-card-actions" aria-hidden="true"><span class="mini-action">Inspect</span><span class="mini-action">Reopen</span><span class="mini-action">Archive</span></div></div>
+        </div>
       </div></div>
       <div class="board-demo-caption">Illustrative example data</div>
       </div></figure>
@@ -267,8 +296,21 @@
       const oldRect = movingTask.getBoundingClientRect();
       atlas.querySelector('[data-lane="' + lane + '"]').appendChild(movingTask);
       atlasState.textContent = state;
+      const details = document.getElementById('atlas-task-details');
+      const controls = document.getElementById('atlas-task-actions');
+      if (lane === 'todo') {
+        details.innerHTML = '<p>Validate keyboard navigation and accessibility labels.</p>';
+        controls.innerHTML = "<div class=\"board-card-actions\" aria-hidden=\"true\"><span class=\"mini-action\">Start</span><span class=\"mini-action\">Queue</span><span class=\"mini-action\">Inspect</span><span class=\"mini-action\">Cancel</span></div>";
+      } else if (lane === 'progress') {
+        details.innerHTML = '<div class="card-label">Next action</div><p class="card-next">Run independent review against acceptance criteria.</p><div class="card-metric">Elapsed 8m 52s</div><div class="card-metric">Provider runs · 3.1M tok</div>';
+        controls.innerHTML = "<div class=\"board-card-actions\" aria-hidden=\"true\"><span class=\"mini-action\">Inspect</span><span class=\"mini-action\">Cancel</span></div>";
+      } else {
+        details.innerHTML = '<div class="card-metric">Elapsed 1h 12m</div><div class="card-metric">Provider runs · 4.8M tok · 9m 54s</div>';
+        controls.innerHTML = "<div class=\"board-card-actions\" aria-hidden=\"true\"><span class=\"mini-action\">Inspect</span><span class=\"mini-action\">Reopen</span><span class=\"mini-action\">Archive</span></div>";
+      }
+      document.getElementById('board-latest').classList.toggle('visible', lane === 'done');
       atlas.querySelectorAll('.board-lane').forEach(el => {
-        el.querySelector('.board-lane-header span').textContent = el.querySelectorAll('.board-card').length;
+        el.querySelector('.lane-count').textContent = el.querySelectorAll('.board-card').length;
       });
       const newRect = movingTask.getBoundingClientRect();
       if (animate && !reduced.matches && typeof movingTask.animate === 'function') {
