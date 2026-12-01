@@ -189,15 +189,23 @@
       correction.classList.toggle('revealed', stageIndex >= 4);
       document.getElementById('workflow-status').textContent = text;
     }
+    function scheduleNext() {
+      const delay = stageIndex === stages.length - 1 ? 5500 : stageIndex === -1 ? 800 : 1550;
+      timer = window.setTimeout(() => {
+        stageIndex = stageIndex === stages.length - 1 ? -1 : stageIndex + 1;
+        renderStage();
+        scheduleNext();
+      }, delay);
+    }
     function play() {
       if (timer !== null) return;
       workflow.classList.add('animating');
       renderStage();
-      timer = window.setInterval(() => { stageIndex = stageIndex === stages.length - 1 ? -1 : stageIndex + 1; renderStage(); }, 1550);
+      scheduleNext();
       toggle.textContent = 'Pause animation';
     }
     function pause() {
-      window.clearInterval(timer); timer = null; toggle.textContent = 'Play animation';
+      window.clearTimeout(timer); timer = null; toggle.textContent = 'Play animation';
     }
     toggle.addEventListener('click', () => timer === null ? play() : pause());
     if (reduced.matches) { stageIndex = stages.length - 1; renderStage(); pause(); } else { play(); }
