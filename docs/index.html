@@ -6,9 +6,9 @@
   <meta name="description" content="Harmony coordinates Claude Code and OpenAI Codex, with local task management, independent review and observability.">
   <title>Harmony — NL Intelligence</title>
   <style>
-    :root { color-scheme: light; --ink: #202320; --muted: #555e57; --paper: #f8f7f3; --line: #dedfd8; --accent: #315a4c; }
+    :root { color-scheme: light; --ink: #202124; --muted: #62636b; --paper: #faf9f7; --line: #dedde0; --accent: #252b38; }
     * { box-sizing: border-box; } body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.6 system-ui, sans-serif; }
-    main, nav, footer { max-width: 980px; margin: auto; padding: 0 24px; } nav { display: flex; align-items: center; justify-content: space-between; padding-top: 25px; padding-bottom: 25px; border-bottom: 1px solid var(--line); } a { color: var(--accent); } nav a { text-decoration: none; font-weight: 600; } .brand { color: var(--ink); letter-spacing: -.03em; font-weight: 750; } .hero { padding: 65px 0 36px; max-width: 760px; } .eyebrow { color: var(--accent); font-size: 13px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; } h1 { font-size: clamp(36px, 6vw, 62px); line-height: 1.08; letter-spacing: -.055em; margin: 14px 0 20px; } h2 { letter-spacing: -.035em; margin: 0 0 10px; } p { color: var(--muted); } .hero p { font-size: 20px; } .install { background: white; border: 1px solid var(--line); padding: 26px; border-radius: 12px; } .prompt { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 16px; background: #eeefea; border-radius: 8px; } pre { flex: 1 1 360px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font-size: 14px; } button { border: 0; border-radius: 7px; padding: 11px 16px; background: var(--accent); color: white; cursor: pointer; font-weight: 650; } button:focus-visible, a:focus-visible { outline: 3px solid #b87b38; outline-offset: 3px; } .small { font-size: 14px; } figure { margin: 40px 0 28px; } img { width: 100%; height: auto; border: 1px solid var(--line); border-radius: 10px; } figcaption { font-size: 13px; color: var(--muted); margin-top: 8px; } footer { border-top: 1px solid var(--line); margin-top: 35px; padding-top: 22px; padding-bottom: 36px; color: var(--muted); font-size: 14px; }
+    main, nav, footer { max-width: 980px; margin: auto; padding: 0 24px; } nav { display: flex; align-items: center; justify-content: space-between; padding-top: 25px; padding-bottom: 25px; border-bottom: 1px solid var(--line); } a { color: var(--accent); } nav a { text-decoration: none; font-weight: 600; } .brand { color: var(--ink); letter-spacing: -.03em; font-weight: 750; } .hero { padding: 65px 0 36px; max-width: 760px; } .eyebrow { color: var(--accent); font-size: 13px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; } h1 { font-size: clamp(36px, 6vw, 62px); line-height: 1.08; letter-spacing: -.055em; margin: 14px 0 20px; } h2 { letter-spacing: -.035em; margin: 0 0 10px; } p { color: var(--muted); } .hero p { font-size: 20px; } .install { background: white; border: 1px solid var(--line); padding: 26px; border-radius: 12px; } .prompt { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 16px; background: #eeedf0; border-radius: 8px; } pre { flex: 1 1 360px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font-size: 14px; } button { border: 0; border-radius: 7px; padding: 11px 16px; background: var(--accent); color: white; cursor: pointer; font-weight: 650; } button:focus-visible, a:focus-visible { outline: 3px solid #b87b38; outline-offset: 3px; } .small { font-size: 14px; } figure { margin: 40px 0 28px; } img { width: 100%; height: auto; border: 1px solid var(--line); border-radius: 10px; } figcaption { font-size: 13px; color: var(--muted); margin-top: 8px; } footer { border-top: 1px solid var(--line); margin-top: 35px; padding-top: 22px; padding-bottom: 36px; color: var(--muted); font-size: 14px; }
 
     nav .brand { font-size: 19px; }
     .hero { padding-bottom: 30px; }
@@ -22,20 +22,20 @@
     .workflow { margin:28px 0 0; padding:22px; background:#fff; border:1px solid var(--line); border-radius:12px; }
     .workflow-top { display:flex; justify-content:space-between; gap:10px; align-items:center; flex-wrap:wrap; }
     .workflow-top .eyebrow { margin:0; }
-    .workflow-top button { background:#f0f2ee; color:var(--accent); font-size:13px; padding:8px 12px; }
+    .workflow-top button { background:#f0eff2; color:var(--accent); font-size:13px; padding:8px 12px; }
     .workflow-grid { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:16px; margin-top:20px; }
-    .step { position:relative; border:1px solid var(--line); border-radius:8px; padding:13px 11px; background:#f7f7f4; min-height:114px; transition:background .25s,border-color .25s,box-shadow .25s; }
-    .step:not(:last-child)::after { content:'›'; position:absolute; right:-13px; top:36%; color:#a2aaa3; font-size:22px; font-weight:700; }
+    .step { position:relative; border:1px solid var(--line); border-radius:8px; padding:13px 11px; background:#f7f6f5; min-height:114px; transition:background .25s,border-color .25s,box-shadow .25s; }
+    .step:not(:last-child)::after { content:'›'; position:absolute; right:-13px; top:36%; color:#9999a1; font-size:22px; font-weight:700; }
     .step small { display:block; font-size:10px; font-weight:750; color:var(--muted); text-transform:uppercase; letter-spacing:.06em; }
     .step strong { display:block; font-size:15px; line-height:1.25; margin:8px 0; }
     .step span { display:block; font-size:12px; line-height:1.4; color:var(--muted); }
     .step[data-stage="implement"] small { color:#b65c32; } .step[data-stage="review"] small { color:#4269a2; }
-    .step.active { background:#e6f1eb; border-color:var(--accent); box-shadow:0 0 0 2px #315a4c19; }
+    .step.active { background:#f0f0f3; border-color:var(--accent); box-shadow:0 0 0 2px #252b3819; }
     .step.active[data-stage="implement"] { background:#fcece2; border-color:#b65c32; }
     .step.active[data-stage="review"] { background:#e9eef9; border-color:#4269a2; }
     .correction { margin:14px 12% 0 40%; border-top:1px dashed #b65c32; font-size:12px; padding:6px 0 0; text-align:center; color:#974c2c; }
     .correction.active { font-weight:700; border-top:2px solid #b65c32; }
-    .workflow-status { min-height:48px; margin:14px 0 0; padding:10px 12px; background:#f2f4f0; border-radius:6px; font-size:14px; color:var(--ink); }
+    .workflow-status { min-height:48px; margin:14px 0 0; padding:10px 12px; background:#f2f1f3; border-radius:6px; font-size:14px; color:var(--ink); }
     .feature-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; margin-top:24px; }
     .feature { border-top:1px solid var(--line); padding:16px 4px 6px; }
     .feature h3 { margin:0 0 6px; font-size:19px; letter-spacing:-.025em; }
@@ -46,6 +46,22 @@
     #get-started { scroll-margin-top:16px; margin:48px 0; }
     @media (max-width:650px) { .hero { padding-top:38px; } .workflow-grid { grid-template-columns:1fr; gap:14px; } .step { min-height:0; } .step:not(:last-child)::after { content:'⌄'; top:auto; right:50%; bottom:-21px; z-index:1; } .correction { margin:12px 0; } .feature-grid { grid-template-columns:1fr; gap:4px; } }
     @media (prefers-reduced-motion:reduce) { .step { transition:none; } }
+
+    .workflow-grid .step { opacity:1; transform:none; transition: opacity .5s ease, transform .5s ease, border-color .25s, background .25s; }
+    .workflow.animating .step:not(.revealed) { opacity:0; transform:translateY(10px) scale(.97); }
+    .workflow.animating .step:not(.revealed)::after { opacity:0; }
+    .workflow.animating .step:not(.connected)::after { opacity:0; }
+    .step.revealed { background:#fff; }
+    .step.revealed[data-stage="implement"] { background:#fff5ef; border-color:#e3b49b; }
+    .step.revealed[data-stage="review"] { background:#eff3fc; border-color:#adbee0; }
+    .step.revealed[data-stage="done"] { background:#f0f1f5; border-color:#b8beca; }
+    .step.active { box-shadow:none; border-color:var(--line); }
+    .step.returning { animation:return-pulse 1s ease-in-out 2; }
+    .correction { opacity:1; min-height:32px; transition:opacity .4s; }
+    .workflow.animating .correction:not(.revealed) { opacity:0; }
+    .correction.active { background:#fff3e9; border:1px dashed #b65c32; border-radius:6px; padding:8px; }
+    @keyframes return-pulse { 50% { transform:translateY(-3px); box-shadow:0 0 0 3px #e1a07b55; } }
+    @media(prefers-reduced-motion:reduce) { .workflow-grid .step,.correction { transition:none; } .step.returning { animation:none; } }
   </style>
 </head>
 <body>
@@ -70,7 +86,7 @@
           <div class="step" data-stage="review"><small>Codex</small><strong>Review</strong><span>Independent review and validation</span></div>
           <div class="step" data-stage="done"><small>Verified</small><strong>Complete</strong><span>Required checks pass</span></div>
         </div>
-        <div class="correction" id="correction">↶ Review findings return to the implementer</div>
+        <div class="correction" id="correction">← Corrections: Codex sends findings back to Claude</div>
         <p class="workflow-status" id="workflow-status">Define the task and its acceptance criteria.</p>
       </div>
     </section>
@@ -119,23 +135,33 @@
     let stageIndex = 0, timer = null;
     const toggle = document.getElementById('workflow-toggle');
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const workflow = document.querySelector('.workflow');
+    const cards = [...document.querySelectorAll('.step')];
+    const correction = document.getElementById('correction');
     function renderStage() {
       const [stage, text] = stages[stageIndex];
-      document.querySelectorAll('.step').forEach(el => el.classList.toggle('active', el.dataset.stage === stage));
-      document.getElementById('correction').classList.toggle('active', stageIndex === 4);
+      const revealedCount = [1,2,3,4,4,4,5][stageIndex];
+      cards.forEach((el, i) => {
+        el.classList.toggle('revealed', i < revealedCount);
+        el.classList.toggle('connected', i < revealedCount - 1);
+        el.classList.toggle('returning', stageIndex === 4 && el.dataset.stage === 'implement');
+      });
+      correction.classList.toggle('revealed', stageIndex >= 4);
+      correction.classList.toggle('active', stageIndex === 4);
       document.getElementById('workflow-status').textContent = text;
     }
     function play() {
       if (timer !== null) return;
-      timer = window.setInterval(() => { stageIndex = (stageIndex + 1) % stages.length; renderStage(); }, 2200);
+      workflow.classList.add('animating');
+      renderStage();
+      timer = window.setInterval(() => { stageIndex = (stageIndex + 1) % stages.length; renderStage(); }, 1550);
       toggle.textContent = 'Pause animation';
     }
     function pause() {
       window.clearInterval(timer); timer = null; toggle.textContent = 'Play animation';
     }
     toggle.addEventListener('click', () => timer === null ? play() : pause());
-    renderStage();
-    if (reduced.matches) pause(); else play();
+    if (reduced.matches) { stageIndex = stages.length - 1; renderStage(); pause(); } else { play(); }
     reduced.addEventListener('change', e => { if (e.matches) pause(); });
   </script>
 </body>
