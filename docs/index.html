@@ -97,6 +97,8 @@
     .return-arc { top:14px; }
     .return-arc span { position:absolute; top:-16px; left:50%; transform:translateX(-50%); padding:0; background:none; white-space:nowrap; }
     @media(max-width:760px) { .workflow-diagram { padding-top:0; } .return-arc { top:0; } .return-arc span { position:static; transform:none; } }
+    .workflow-grid .step[data-stage="done"] { background:#e7f3eb; border-color:#a2c9ae; }
+    .step[data-stage="done"] .provider,.step[data-stage="done"] .stage-icon { color:#26734b!important; }
   </style>
 </head>
 <body>
