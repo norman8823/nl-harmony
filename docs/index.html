@@ -141,6 +141,19 @@
     .board-latest { margin-left:auto; color:#85aaf1; font-size:11px; opacity:0; }
     .board-latest.visible { opacity:1; }
     .board-demo-head { min-height:30px; }
+
+    .feedback-section { border-top:1px solid var(--line); padding-top:28px; }
+    #feedback-dialog { width:min(480px, calc(100% - 32px)); max-height:calc(100% - 32px); overflow:auto; padding:24px; border:1px solid var(--line); border-radius:12px; background:var(--paper); color:var(--ink); box-shadow:0 12px 48px #0003; }
+    #feedback-dialog::backdrop { background:#17191c70; }
+    .feedback-dialog-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:16px; }
+    .feedback-dialog-head h2 { margin:0; }
+    #feedback-close { background:transparent; color:var(--muted); font-size:24px; padding:3px 9px; line-height:1; }
+    #feedback-form label { display:block; font-weight:600; font-size:14px; margin:14px 0 5px; }
+    #feedback-form select,#feedback-form input,#feedback-form textarea { width:100%; padding:10px; border:1px solid var(--line); border-radius:6px; background:#fff; color:var(--ink); font:inherit; }
+    #feedback-form textarea { resize:vertical; }
+    .feedback-note,#feedback-status { font-size:13px; color:var(--muted); }
+    #feedback-submit:disabled { opacity:.65; cursor:wait; }
+    #feedback-status:empty { display:none; }
   </style>
 </head>
 <body>
@@ -223,8 +236,28 @@
       <p class="small">macOS / Linux · Python 3.11+ · Authenticated coding CLIs</p>
       <a href="install/0.1.1rc1.md">Installation guide / manual setup</a> · <a href="https://github.com/norman8823/nl-harmony/releases/tag/v0.1.1rc1">Download release</a>
     </section>
+    <section class="section feedback-section" aria-labelledby="feedback-heading">
+      <h2 id="feedback-heading">Help improve Harmony</h2>
+      <p>Have a suggestion, encountered a problem, or want to share how you use Harmony? We'd like to hear from you.</p>
+      <button type="button" id="feedback-open">Give feedback</button>
+    </section>
   </main>
-  <footer>Harmony by NL Intelligence · <span style="font-size:12px;color:var(--muted)">v0.1.1rc1</span> · <a href="https://github.com/norman8823/nl-harmony/blob/main/LICENSE">MIT License</a> · <a href="https://github.com/norman8823/nl-harmony/issues">Feedback</a></footer>
+  <dialog id="feedback-dialog" aria-labelledby="feedback-title">
+    <div class="feedback-dialog-head"><h2 id="feedback-title">Give feedback</h2><button type="button" id="feedback-close" aria-label="Close feedback form">×</button></div>
+    <form id="feedback-form" action="https://formspree.io/f/xyewrwkp" method="POST">
+      <label for="feedback-type">Feedback type</label>
+      <select id="feedback-type" name="type" required><option value="Suggestion">Suggestion</option><option value="Bug">Bug</option><option value="General feedback">General feedback</option></select>
+      <label for="feedback-message">Message</label>
+      <textarea id="feedback-message" name="message" rows="5" maxlength="5000" required placeholder="Tell us what you think"></textarea>
+      <label for="feedback-email">Email (optional)</label>
+      <input type="email" id="feedback-email" name="email" autocomplete="email" maxlength="254" placeholder="If you'd like a reply">
+      <div hidden><input name="_gotcha" tabindex="-1" autocomplete="off"></div>
+      <p class="feedback-note">Feedback is submitted through Formspree. Please don't include credentials or sensitive project information.</p>
+      <button type="submit" id="feedback-submit">Submit feedback</button>
+      <p id="feedback-status" role="status" aria-live="polite"></p>
+    </form>
+  </dialog>
+  <footer>Harmony by NL Intelligence · <span style="font-size:12px;color:var(--muted)">v0.1.1rc1</span> · <a href="https://github.com/norman8823/nl-harmony/blob/main/LICENSE">MIT License</a> · <a href="https://github.com/norman8823/nl-harmony/issues">Issues</a></footer>
   <script>
     document.getElementById('copy').addEventListener('click', async () => {
       const result = document.getElementById('copy-result');
@@ -339,6 +372,30 @@
       },{threshold:.15}).observe(atlas);
     } else startAtlas();
     reduced.addEventListener('change', e => { if(e.matches){ stopAtlas(); atlasIndex=2; moveAtlasTask(false); boardToggle.hidden=true; } else { boardToggle.hidden=false; startAtlas(); } });
+
+    const feedbackDialog = document.getElementById('feedback-dialog');
+    const feedbackForm = document.getElementById('feedback-form');
+    const feedbackSubmit = document.getElementById('feedback-submit');
+    const feedbackStatus = document.getElementById('feedback-status');
+    document.getElementById('feedback-open').addEventListener('click', () => feedbackDialog.showModal());
+    document.getElementById('feedback-close').addEventListener('click', () => feedbackDialog.close());
+    feedbackForm.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (feedbackSubmit.disabled) return;
+      feedbackSubmit.disabled = true;
+      feedbackStatus.textContent = 'Sending feedback…';
+      try {
+        const data = new FormData(feedbackForm);
+        if (!String(data.get('message') || '').trim()) { feedbackStatus.textContent = 'Please enter a message.'; return; }
+        if (!String(data.get('email') || '').trim()) data.delete('email');
+        const response = await fetch(feedbackForm.action, {method:'POST',headers:{Accept:'application/json'},body:data});
+        if (!response.ok) throw new Error('Submission failed');
+        feedbackForm.reset();
+        feedbackStatus.textContent = 'Thank you for your feedback.';
+      } catch {
+        feedbackStatus.textContent = 'Unable to send feedback. Please try again.';
+      } finally { feedbackSubmit.disabled = false; }
+    });
   </script>
 </body>
 </html>
