@@ -19,6 +19,7 @@
     .section { margin: 50px 0; }
     .section h2 { font-size: clamp(25px, 4vw, 34px); line-height:1.2; }
     .section > p { max-width: 740px; }
+    [aria-labelledby="workflow-heading"] > p { max-width:none; }
     .workflow { margin:28px 0 0; padding:22px; background:#fff; border:1px solid var(--line); border-radius:12px; }
     .workflow-top { display:flex; justify-content:space-between; gap:10px; align-items:center; flex-wrap:wrap; }
     .workflow-top .eyebrow { margin:0; }
@@ -111,8 +112,8 @@
       <div class="actions"><a class="cta" href="#get-started">Get started</a><a class="cta secondary" href="https://github.com/norman8823/nl-harmony">View on GitHub ↗</a></div>
     </section>
     <section class="section" aria-labelledby="workflow-heading">
-      <h2 id="workflow-heading">From task to verified code</h2>
-      <p>Define the work, approve its execution, and coordinate implementation, validation and independent review.</p>
+      <h2 id="workflow-heading">Coordinate your coding agents</h2>
+      <p>Coordinate implementation, validation and independent review across models.</p>
       <div class="workflow" aria-label="Illustrative Harmony task workflow">
         <div class="workflow-top"><h3 class="diagram-title">The Harmony workflow</h3><button id="workflow-toggle" type="button">Pause animation</button></div>
         <div class="workflow-diagram">
@@ -130,6 +131,10 @@
         </div>
         <p class="workflow-status" id="workflow-status">Define the task and its acceptance criteria.</p>
       </div>
+    </section>
+    <section class="section" aria-labelledby="provider-heading">
+      <h2 id="provider-heading">Use one agent or both.</h2>
+      <p>Use Claude Code or Codex individually to track tasks, monitor model usage and preserve development context. Connect both to coordinate implementation and independent review through a managed workflow.</p>
     </section>
     <section class="section" aria-labelledby="features-heading">
       <h2 id="features-heading">From individual agents to coordinated development.</h2>
