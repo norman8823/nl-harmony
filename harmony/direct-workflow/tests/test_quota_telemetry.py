@@ -116,7 +116,23 @@ class Presenting(unittest.TestCase):
         self.assertEqual((shown["state"], shown["stale"]), ("fresh", False))
         expired = qt.present(snap, RESET)
         self.assertEqual(expired, {"available": False, "state": "expired",
-                                   "note": "Weekly window has reset; a new reading is needed", "last_measured_at": NOW})
+                                   "note": "Weekly window has reset; a new reading is needed", "last_measured_at": NOW,
+                                   "last_resets_at": RESET})
+        # After a reset the old value is withheld; why no newer reading replaced it, and when the
+        # collector last tried and will next try, are kept (attempt times, not measurement times).
+        failed = qt.present(snap, RESET + 5, error=qt.CLI_NO_WEEKLY, checked_at=RESET + 1, next_check_at=RESET + 301)
+        self.assertEqual(failed, {"available": False, "state": "expired",
+                                  "note": "Weekly window has reset; a new reading is needed", "last_measured_at": NOW,
+                                  "last_resets_at": RESET, "refresh_error": qt.CLI_NO_WEEKLY,
+                                  "checked_at": RESET + 1, "next_check_at": RESET + 301,
+                                  "action": qt.CLI_ACTIONS[qt.CLI_NO_WEEKLY]})
+        self.assertNotIn("remaining_percent", failed)
+        # Every collector reason says what to do (or that waiting is enough); other errors add nothing.
+        self.assertEqual(set(qt.CLI_ACTIONS), set(qt.CLI_REASONS))
+        self.assertTrue(all(action.strip() for action in qt.CLI_ACTIONS.values()))
+        self.assertEqual(qt.present(snap, NOW + 60, error=qt.CLI_RATE_LIMITED)["action"],
+                         qt.CLI_ACTIONS[qt.CLI_RATE_LIMITED])
+        self.assertNotIn("action", qt.present(snap, NOW + 60, error="Codex app-server timed out"))
         no_reset = qt.snapshot("claude", qt.CLAUDE_SOURCE, 10.0, None, NOW)
         self.assertTrue(qt.present(no_reset, NOW + 6 * 86400)["available"])
         self.assertFalse(qt.present(no_reset, NOW + qt.WEEK_SECONDS)["available"])
@@ -845,6 +861,18 @@ class ClaudeUsagePanes(ClaudeUsageFixture):
         (snap, why), session = self.read(after=[(0.05, CACHED), (0.2, b"Please run /login\r\n")])
         self.assertEqual((why, session.writes), (qt.CLI_NEEDS_SETUP, [b"/usage\r"]))
 
+    def test_late_dialog_or_error_without_a_refresh_marker_is_the_reason(self):
+        # A trust dialog (or error) drawn only after /usage was sent, with no "Refreshing"
+        # ever shown, names the setup or error instead of "did not show a completed refresh".
+        trust = b"Do you trust the files in this folder?\r\n\xe2\x9d\xaf 1. Yes, proceed\r\n2. No, exit\r\n"
+        for after, reason in (([(0.05, trust)], qt.CLI_NEEDS_SETUP),
+                              ([(0.05, b"Error: 429 Too Many Requests\r\n")], qt.CLI_RATE_LIMITED),
+                              ([(0.05, b"Failed to load usage data\r\n")], qt.CLI_ERROR)):
+            (snap, why), session = self.read(after=after)
+            self.assertEqual((snap, why, session.writes), (None, reason, [b"/usage\r"]), after)
+            self.assertTrue(session.closed)
+        self.assertLess(self.clock.t, 100 + 45)  # settled reasons stop at once, not at the timeout
+
     def test_silent_exit_timeout_and_oversize_are_bounded(self):
         (_, why), _ = self.read(startup=())
         self.assertEqual(why, qt.CLI_TIMEOUT)
@@ -995,6 +1023,90 @@ class ClaudeUsageSharing(ClaudeUsageFixture):
         self.assertEqual(qt.load_cli_cache(self.dir / qt.CLAUDE_CLI_CACHE)["backoff"], 0.0)
         self.assertTrue(all(session.closed for session in self.made))
 
+    def test_after_a_reset_failure_is_explained_retries_are_bounded_and_a_new_reading_recovers(self):
+        after_reset = pane("2% 2% used\r\nResets Oct 23 at 12:59am (America/New_York)", "Usage credits\r\nUsage credits off")
+        reader = self.reader({"after": REFRESHED}, {"after": [(0.05, CACHED)]},
+                             {"after": [(0.05, CACHED), (0.2, after_reset)]})
+        source = qt.QuotaSource(None, None, wall=self.wall, claude_cli=reader)
+        first = reader.state()["snapshot"]
+        self.assertEqual(source.payload()["providers"]["claude"]["state"], "fresh")
+        # The weekly window resets: before the next read the old value is withheld, never shown as current.
+        self.clock.t += RESET_1259 - self.wall() + 30
+        shown = source.payload()["providers"]["claude"]
+        self.assertEqual((shown["state"], shown["last_measured_at"], shown["last_resets_at"]),
+                         ("expired", first["measured_at"], RESET_1259))
+        self.assertNotIn("remaining_percent", shown)
+        self.assertLess(shown["checked_at"], RESET_1259)  # the last attempt predates the reset
+        # The first read after the reset only shows the CLI's cached pane: no reading, and the card says why.
+        reader.state()
+        shown = source.payload()["providers"]["claude"]
+        self.assertEqual((reader.reads, shown["state"], shown["refresh_error"], shown["last_measured_at"]),
+                         (2, "expired", qt.CLI_NOT_REFRESHED, first["measured_at"]))
+        self.assertEqual(shown["action"], qt.CLI_ACTIONS[qt.CLI_NOT_REFRESHED])
+        self.assertGreater(shown["checked_at"], RESET_1259)
+        self.assertEqual(shown["next_check_at"], shown["checked_at"] + qt.CLAUDE_POLL_SECONDS)
+        # Polling more often (the 30 s worker tick, any number of browsers) never starts another read early.
+        for _ in range(9):
+            self.clock.t += qt.CLAUDE_TICK
+            reader.state()
+            source.payload()
+        self.assertEqual(reader.reads, 2)
+        # The next scheduled read gets the new window: a new reading, at the time its pane arrived.
+        self.clock.t += 31
+        before = self.wall()
+        reader.state()
+        shown = source.payload()["providers"]["claude"]
+        self.assertEqual((reader.reads, shown["state"], shown["used_percent"], shown["refresh_error"]),
+                         (3, "fresh", 2.0, None))
+        self.assertEqual(shown["resets_at"], __import__("datetime").datetime(2026, 10, 23, 0, 59, tzinfo=NY).timestamp())
+        self.assertGreater(shown["measured_at"], before)
+        self.assertLessEqual(shown["measured_at"], self.wall())
+        self.assertTrue(all(session.closed for session in self.made))
+
+    def test_an_unexpected_failure_is_recorded_and_retried_on_schedule(self):
+        attempts = []
+
+        def spawn(command, cwd):
+            attempts.append(self.clock.t)
+            if len(attempts) == 1:
+                raise RuntimeError("unexpected")
+            return FakeSession(self.clock, after=REFRESHED)
+
+        reader = qt.ClaudeCliQuota(self.dir, spawn=spawn, monotonic=self.clock, wall=self.wall)
+        state = reader.state()
+        self.assertEqual((state["snapshot"], state["error"]), (None, qt.CLI_FAILED))
+        shown = qt.QuotaSource(None, None, wall=self.wall, claude_cli=reader).payload()["providers"]["claude"]
+        self.assertEqual((shown["state"], shown["note"], shown["action"]),
+                         ("unavailable", qt.CLI_FAILED, qt.CLI_ACTIONS[qt.CLI_FAILED]))
+        self.clock.t += 60
+        reader.state()
+        self.assertEqual(len(attempts), 1)  # bounded: not retried before the interval
+        self.clock.t += qt.CLAUDE_POLL_SECONDS
+        self.assertEqual((reader.state()["snapshot"]["used_percent"], len(attempts)), (17.0, 2))
+
+    def test_the_worker_keeps_its_schedule_after_a_collector_error(self):
+        class Flaky:
+            timeout = 1
+            calls = 0
+
+            def state(self, max_age=None):
+                Flaky.calls += 1
+                if Flaky.calls == 1:
+                    raise RuntimeError("one bad cycle")
+
+            def abort(self):
+                pass
+
+        worker = qt.QuotaWorker(Flaky(), interval=0.01)
+        worker.start()
+        self.addCleanup(worker.close)
+        end = time.monotonic() + 5
+        while Flaky.calls < 3:
+            self.assertLess(time.monotonic(), end)
+            time.sleep(0.01)
+        self.assertTrue(worker.thread.is_alive())
+        self.assertEqual(worker.failures, 1)
+
     def test_corrupt_cache_or_clock_jump_reads_again(self):
         reader = self.reader({"after": REFRESHED}, {"after": REFRESHED})
         self.dir.mkdir(parents=True)
@@ -1080,9 +1192,26 @@ class ClaudeSourceChoice(unittest.TestCase):
         self.line.unlink()
         self.assertEqual(self.shown(FakeCli(attempted=False), NOW)["state"], "pending")
         self.assertEqual(self.shown(FakeCli(error=qt.CLI_NEEDS_SETUP), NOW),
-                         {"available": False, "state": "unavailable", "note": qt.CLI_NEEDS_SETUP})
+                         {"available": False, "state": "unavailable", "note": qt.CLI_NEEDS_SETUP,
+                          "action": qt.CLI_ACTIONS[qt.CLI_NEEDS_SETUP]})
         stale = self.shown(FakeCli(polled, qt.CLI_RATE_LIMITED), NOW + 100)
         self.assertEqual((stale["state"], stale["used_percent"], stale["measured_at"]), ("stale", 17.0, NOW))
+
+    def test_expired_status_line_fallback_keeps_the_collector_reason_and_schedule(self):
+        # After the reset, /usage has no reading yet and failed: the expired status-line
+        # value keeps its own measured/reset times plus why and when /usage last and next tries.
+        qt.save_snapshot(self.line, qt.snapshot("claude", qt.CLAUDE_SOURCE, 16.0, RESET, NOW))
+        cli = FakeCli(error=qt.CLI_NEEDS_SETUP)
+        cli.state.update(checked_at=RESET + 50, next_check_at=RESET + 350)
+        shown = self.shown(cli, RESET + 60)
+        self.assertEqual(shown, {"available": False, "state": "expired",
+                                 "note": "Weekly window has reset; a new reading is needed",
+                                 "last_measured_at": NOW, "last_resets_at": RESET,
+                                 "refresh_error": qt.CLI_NEEDS_SETUP, "action": qt.CLI_ACTIONS[qt.CLI_NEEDS_SETUP],
+                                 "checked_at": RESET + 50, "next_check_at": RESET + 350})
+        # A current status-line value is still shown as its own reading, untouched by the /usage error.
+        current = self.shown(cli, NOW + 60)
+        self.assertEqual((current["state"], current["used_percent"], current["refresh_error"]), ("fresh", 16.0, None))
 
 
 class RealPty(unittest.TestCase):

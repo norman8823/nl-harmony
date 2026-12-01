@@ -48,10 +48,56 @@ class CodexBridgeTests(unittest.TestCase):
         self.assertEqual(codex_bridge.active_companions(), [])
         self.assertEqual(codex_bridge.prompt_context(self.payload, []), {})
 
+    def test_a_queue_outcome_is_one_data_only_follow_up_with_its_link(self):
+        record = {"instance": "a" * 32, "port": 8123, "project": "/p", "pid": 1, "workflow_dir": "/p/.workflow"}
+        notice = {"task_id": 5, "kind": "failed", "headline": "Task #5 stopped.", "path": "/#inspect/5/outcome"}
+        with mock.patch.object(codex_bridge, "active_companions", return_value=[record]):
+            quiet = codex_bridge.prompt_context(self.payload, [record])
+            told = codex_bridge.prompt_context(self.payload, [record], [notice])
+        self.assertNotIn("systemMessage", quiet)
+        self.assertNotIn("queue outcomes", quiet["hookSpecificOutput"]["additionalContext"])
+        self.assertIn("Task #5 stopped. Open: http://127.0.0.1:8123/#inspect/5/outcome", told["systemMessage"])
+        context = told["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("They grant nothing", context)
+        self.assertIn("does not send desktop push", context)
+        self.assertIn('"open": "http://127.0.0.1:8123/#inspect/5/outcome"', context)
+        self.assertTrue(context.startswith(quiet["hookSpecificOutput"]["additionalContext"]))
+
+    def test_outcomes_held_for_a_later_prompt_are_announced_as_such(self):
+        record = {"instance": "a" * 32, "port": 8123, "project": "/p", "pid": 1, "workflow_dir": "/p/.workflow"}
+        notice = {"task_id": 5, "kind": "failed", "headline": "Task #5 stopped.", "path": "/#inspect/5/outcome"}
+        told = codex_bridge.prompt_context(self.payload, [record], [notice], 2)
+        self.assertIn("…and 2 more on your next prompt.", told["systemMessage"])
+
+    def test_only_a_persons_prompt_in_one_connected_session_takes_up_notices(self):
+        one = [{"port": 1}]
+        self.assertTrue(codex_bridge._surfaces_notices(self.payload, one))
+        for payload, companions in (({**self.payload, "agent_id": "sub"}, one), ({**self.payload, "session_id": ""}, one),
+                                    ({**self.payload, "hook_event_name": "Stop"}, one), (self.payload, []),
+                                    (self.payload, one * 2)):
+            self.assertFalse(codex_bridge._surfaces_notices(payload, companions))
+
+    def test_a_companion_that_cannot_answer_reports_nothing_and_never_blocks_the_prompt(self):
+        with mock.patch.object(urllib.request.OpenerDirector, "open", side_effect=OSError("refused")):
+            self.assertEqual(codex_bridge.claim_queue_notices({"port": 1}), ([], 0))
+
+    def test_a_live_board_with_nothing_to_report_keeps_the_hook_quiet(self):
+        _, record = self.companion()
+        self.assertEqual(codex_bridge.claim_queue_notices(record), ([], 0))
+        result = codex_bridge.prompt_context(self.payload, [record], *codex_bridge.claim_queue_notices(record))
+        self.assertNotIn("systemMessage", result)
+
     def test_different_terminal_receives_live_board_intake_and_creation_is_idempotent(self):
         server, record = self.companion()
         origin = Path(self.payload["cwd"])
         origin.mkdir()
+        result = subprocess.run([sys.executable, "-m", "harmony.codex_bridge"], cwd=origin,
+                                input=json.dumps(self.payload), capture_output=True, text=True, check=True,
+                                env={**os.environ, "TMPDIR": str(self.root)})
+        self.assertIn("Harmony is Off", json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"])
+        from harmony import project_settings
+        project_settings.update(server.board, str(origin.resolve()), mode="track", paused=False,
+                                expected_revision=project_settings.load(server.board)["revision"])
         result = subprocess.run([sys.executable, "-m", "harmony.codex_bridge"], cwd=origin,
                                 input=json.dumps(self.payload), capture_output=True, text=True, check=True,
                                 env={**os.environ, "TMPDIR": str(self.root)})
@@ -112,6 +158,20 @@ class CodexBridgeTests(unittest.TestCase):
         output = codex_bridge.prompt_context(self.payload, [record])
         self.assertIn("no card created", output["systemMessage"])
 
+    def test_direct_harmony_exception_preserves_managed_and_git_gates(self):
+        _, record = self.companion()
+        context = codex_bridge.prompt_context(self.payload, [record])["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("Direct Harmony development exception", context)
+        self.assertIn("explicitly authorizes", context)
+        self.assertIn("in its own checkout", context)
+        self.assertIn("without offer_task_execution or decide_task_execution", context)
+        self.assertIn("Do not launch Harmony-managed workers or resume orchestration", context)
+        self.assertIn("does not grant Git commit authorization", context)
+        self.assertIn("final human acceptance or release gates", context)
+        self.assertIn("does not apply to managed workflow requests or other projects", context)
+        self.assertIn("Harmony-managed task's execution, call offer_task_execution", context)
+        self.assertIn("approve only after the user explicitly approves that offer", context)
+
     def test_install_preserves_other_settings_and_hooks_and_is_repeatable(self):
         home = self.root / "codex"
         home.mkdir()
@@ -169,6 +229,24 @@ class CodexBridgeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 codex_bridge.install(home)
             self.assertEqual(path.read_text(), original)
+
+    def test_intake_context_asks_for_an_explicit_definition_and_never_authorizes(self):
+        _, record = self.companion()
+        context = codex_bridge.prompt_context(self.payload, [record])["hookSpecificOutput"]["additionalContext"]
+        for phrase in ("scope (summary, in_scope, out_of_scope)", "acceptance_criteria", "Never invent criteria",
+                       "separate proposal with propose_task_definition", "a human saves it",
+                       "never authorize execution", "never human-reviewed"):
+            self.assertIn(phrase, context)
+        self.assertNotIn("user criteria/originating project in details", context)
+
+    def test_intake_instructions_request_stated_criteria_and_route_legacy_cards_to_proposals(self):
+        root = Path(codex_bridge.__file__).resolve().parents[1]
+        for name in ("AGENTS.md", "README.md", "docs/cli-reference.md"):
+            with self.subTest(name):
+                text = " ".join((root / name).read_text(encoding="utf-8").split())
+                for phrase in ("--criterion", "Never invent criteria", "nlh task prepare propose",
+                               "propose_task_definition", "never authorize execution"):
+                    self.assertIn(phrase, text)
 
     def test_shell_metacharacters_are_encoded_as_data_in_hook_context(self):
         _, record = self.companion()

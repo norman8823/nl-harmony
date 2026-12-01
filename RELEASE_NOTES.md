@@ -1,4 +1,6 @@
-# Harmony v0.1.0
+# Harmony v0.1.1rc1
+
+Technical preview candidate. Existing v0.1.0 history and tag remain unchanged.
 
 This update adds local Codex CLI task tracking to the existing public release.
 Published history is retained; development history and local runtime state are excluded.
@@ -20,6 +22,16 @@ Published history is retained; development history and local runtime state are e
 
 ## Included
 
+- Completed implementation/correction results refresh the existing checkpoint
+  before the next phase, with explicit evidence pointers, unverified-claim labels
+  and bounded conflict handling.
+- Proportional validation keeps known-directory glob dependencies and reuses
+  evidence only while the relevant source and tests remain current.
+- Verified tasks complete automatically unless human acceptance is explicitly
+  required; completion-cycle notifications and recent results preserve history.
+- Inspect groups execution cycles and offers task-owned redacted log ZIPs,
+  HTML snapshots and persistent Back navigation.
+
 - Explicit Claude implementation/correction and Codex planning/independent review.
 - Durable canonical task identity, bounded investigation graphs, compact checkpoints
   and resumable handoffs; selective context and command-output summaries.
@@ -31,7 +43,7 @@ Published history is retained; development history and local runtime state are e
 - Recorded execution required after approved final actions; separate commit,
   workflow completion, merge and publication scopes, with guarded release tools.
 
-Python 3.10+ on macOS/Linux; no runtime Python dependencies or frontend build.
+Python 3.11+ on macOS/Linux; no runtime Python dependencies or frontend build.
 MIT license retained. Model runs require separately installed authenticated CLIs.
 Local Codex hook configuration requires Python 3.11+ and a Codex CLI with hooks.
 

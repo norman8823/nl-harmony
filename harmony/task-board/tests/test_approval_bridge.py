@@ -38,7 +38,7 @@ class ApprovalFixture(tl.LifecycleFixture):
 
     def gated(self, task_id: int, **extra) -> None:
         """A finished graph whose release gate waits on a human, and a ticket blocked on that gate."""
-        self.write(graph_ticket(task_id, authorization={"granted": True}, **extra))
+        self.write(graph_ticket(task_id, authorization={"granted": True}, release_required=True, **extra))
         self.run_graph(task_id, finish_release=False)
         self.graphs().transition(str(task_id), "block", "release", reason="Human release gate")
         self.write({**self.ticket(task_id), "blocker": BLOCKER})
@@ -85,7 +85,8 @@ class SharedDecision(ApprovalFixture):
         card = self.board()[20]
         self.assertEqual(card["approvals"][0]["effective_state"], "pending")
         self.assertEqual(card["meta"]["next_action"]["source"], "approval_request")
-        self.assertIn("20-workflow_complete-1", card["meta"]["next_action"]["value"])
+        self.assertIn("Review the pending approval", card["meta"]["next_action"]["value"])
+        self.assertNotIn("20-workflow_complete-1", card["meta"]["next_action"]["value"])
         self.assertNotEqual(card["status"], "DONE")
 
         status, body = self.call("POST", "/api/tasks/20/approval/decide", self.decide_body(request))
@@ -110,10 +111,14 @@ class SharedDecision(ApprovalFixture):
         # The CLI sees the same decision, and a decision is final.
         self.assertRegex(self.nlh("approval", "show", "20")[1], r"20-workflow_complete-1\s+approved")
         before = self.files(20)
-        code, _, err = self.nlh("approval", "decide", "20", "--request", request["id"], "--action",
+        code, out, err = self.nlh("approval", "decide", "20", "--request", request["id"], "--action",
                                 "workflow_complete", "--gate", "release", "--binding", request["binding_token"],
                                 "--approve")
-        self.assertEqual((code, "already approved" in err), (2, True))
+        self.assertEqual(code, 0, err)
+        self.assertIn("already recorded", out)
+        # An opposite decision still cannot revise the accepted result.
+        self.assertEqual(self.call("POST", "/api/tasks/20/approval/decide",
+                                   self.decide_body(request, "defer"))[0], 409)
         self.assertEqual(self.files(20), before)
 
 
@@ -164,9 +169,6 @@ class Refusals(ApprovalFixture):
         status, reply = self.call("POST", "/api/tasks/21/approval/decide", self.decide_body(request))
         self.assertEqual((status, "is stale" in reply["error"]), (409, True))
         self.assertEqual(self.files(21), snapshot)
-        card = self.board()[21]
-        self.assertEqual(card["approvals"][0]["effective_state"], "stale")
-        self.assertIn("is stale", card["meta"]["next_action"]["value"])
         reissued = self.ask(21)
         doc = self.ticket(21)
         self.assertEqual(reissued["id"], "21-workflow_complete-2")
@@ -174,16 +176,32 @@ class Refusals(ApprovalFixture):
                          [("21-workflow_complete-1", "superseded"), ("21-workflow_complete-2", "pending")])
         self.assertEqual(doc["history"][-1]["superseded"], ["21-workflow_complete-1"])
 
+    def test_a_stale_request_on_another_gate_says_to_reissue_it(self):
+        self.write(graph_ticket(29, authorization={"granted": True}))
+        self.run_graph(29, finish_release=False)
+        self.ask(29, "commit")
+        self.write({**self.ticket(29), "x_future_field": "changed"})
+        meta = store.card_meta(self.ticket(29), {"stage": "Blocked"}, None,
+                               store.Board(self.workflow, self.repo).approvals(29, self.ticket(29), 1), None)
+        self.assertEqual(meta["approval"], "stale")
+        self.assertIn("is stale", meta["next_action"]["value"])
+
     def test_a_second_request_or_a_deferral_does_not_stale_other_requests(self):
         self.gated(23)
         release = self.ask(23)
         commit = self.ask(23, "commit")
         self.assertEqual(self.call("POST", "/api/tasks/23/approval/decide", self.decide_body(commit, "defer"))[0], 200)
         self.assertEqual([a["effective_state"] for a in self.board()[23]["approvals"]], ["pending", "deferred"])
-        # Any other write stales it: a board edit moves the revision.
+        # A board-only edit (notes) is bookkeeping for the final review; a real change stales it.
         self.call("PATCH", "/api/tasks/23", {"notes": "edited", "expected_revision": self.board()[23]["board"]["revision"]})
-        self.assertEqual(self.board()[23]["approvals"][0]["effective_state"], "stale")
+        self.assertEqual([a["effective_state"] for a in self.board()[23]["approvals"]], ["pending", "deferred"])
+        self.call("PATCH", "/api/tasks/23", {"title": "Renamed", "expected_revision": self.board()[23]["board"]["revision"]})
         self.assertEqual(self.call("POST", "/api/tasks/23/approval/decide", self.decide_body(release))[0], 409)
+        # The Companion's refresh replaces the stale final-review request with a current one, keeping the old one.
+        refreshed = self.board()[23]["approvals"]
+        self.assertEqual([a["effective_state"] for a in refreshed], ["superseded", "deferred", "pending"])
+        self.assertEqual((refreshed[2]["summary"], refreshed[2]["resolves_blocker"]),
+                         (release["summary"], release["resolves_blocker"]))
 
 
 class Decisions(ApprovalFixture):
@@ -245,15 +263,18 @@ class Decisions(ApprovalFixture):
         self.assertEqual(doc["authorization"], {"granted": True, "commit_granted": True, "publish_granted": True})
         self.assertNotEqual(doc["status"], "DONE")
 
-        close = self.ask(25, "task_close")
-        status, body = self.call("POST", "/api/tasks/25/approval/decide", self.decide_body(close))
+        self.assertIn("performed no git operation", body["next_step"])
+        # Manual closure (task_close) is retired: requesting it is refused and writes nothing.
+        before = self.files(25)
+        code, _, err = self.nlh("approval", "request", "25", "--action", "task_close", "--summary", "close it",
+                                "--evidence", "ev/report.md", "--json")
+        self.assertEqual(code, 2)
+        self.assertIn("task_close (manual closure) is retired", err)
+        self.assertEqual(self.files(25), before)
         doc = self.ticket(25)
-        self.assertEqual((doc["status"], doc["lifecycle"]["closure"]["kind"]), ("DONE", "manual"))
-        self.assertIn("approved close request 25-task_close-", doc["lifecycle"]["closure"]["note"])
+        self.assertNotEqual(doc["status"], "DONE")
         self.assertNotIn("release_granted", doc["authorization"])
-        self.assertNotIn("task_close", doc["approvals"])
         self.assertEqual(self.files(25)[1], graph_before)  # the release gate is untouched by any of them
-        self.assertIn("Nothing was released, committed, merged or published", body["next_step"])
 
     def test_failed_prerequisites_are_refused_before_anything_is_written(self):
         self.write(graph_ticket(26, authorization={"granted": True}))
@@ -317,18 +338,33 @@ class Identity(ApprovalFixture):
 
 
 class CardMetadata(ApprovalFixture):
+    def test_pending_approval_card_uses_human_readable_gate_without_leaking_identifiers(self):
+        self.gated(35)
+        request = self.ask(35)
+        card = self.board()[35]
+        self.assertEqual(card["meta"]["approval"], "pending")
+        self.assertEqual(card["meta"]["gate"]["value"], "Human release review")  # distinct blocker survives
+        self.assertIn("Review the pending approval", card["meta"]["next_action"]["value"])
+        self.assertNotIn(request["id"], json.dumps(card["meta"]))
+        self.assertNotIn("at gate", json.dumps(card["meta"]))
+        self.assertEqual(card["approvals"][0]["id"], request["id"])  # Inspect retains the full record
+        without_blocker = store.card_meta({"id": 35, "status": "BACKLOG", "board": {}},
+                                          {"stage": "Blocked"}, None, card["approvals"], None)
+        self.assertEqual(without_blocker["gate"]["value"],
+                         "Approval pending — workflow completion requires your decision in Inspect")
+
     def test_unknown_board_fields_fall_back_read_only(self):
         self.write({"id": 30, "title": "Blocked task", "status": "BLOCKED",
                     "blocker": {"required_resolution": "Human gate", "human_action": "Authorize the commit"}})
         self.write({"id": 31, "title": "Graph task", "status": "IMPLEMENTING", "authorization": {"granted": True}})
-        self.write(graph_ticket(31, authorization={"granted": True}))
+        self.write(graph_ticket(31, authorization={"granted": True}, release_required=True))
         self.run_graph(31, finish_release=False)
         self.write({"id": 32, "title": "Handed off", "status": "READY"})
         (self.workflow / "checkpoints").mkdir()
         (self.workflow / "checkpoints" / "32.json").write_text(json.dumps({"handoff": {"plan": ["Run the smoke"]}}))
         self.write({"id": 34, "title": "Closed", "status": "DONE"})
         (self.workflow / "checkpoints" / "34.json").write_text(json.dumps({"handoff": {"plan": ["Old step"]}}))
-        before = {n: self.path(n).read_bytes() for n in (30, 31, 32, 34)}
+        before = {n: self.path(n).read_bytes() for n in (30, 32, 34)}
         cards = self.board()
         meta = {n: cards[n]["meta"] for n in (30, 31, 32, 34)}
         self.assertEqual(meta[34]["next_action"]["source"], "status")  # an old handoff is not a DONE task's next step
@@ -336,11 +372,11 @@ class CardMetadata(ApprovalFixture):
         self.assertEqual(meta[30]["gate"], {"value": "Human gate", "source": "blocker"})
         self.assertEqual(meta[30]["owner"], {"value": "Unassigned", "source": "missing"})
         self.assertEqual(cards[30]["board"]["owner"], store.UNKNOWN)  # the stored field is not invented
-        self.assertEqual(meta[31]["next_action"]["source"], "graph")
-        self.assertIn("Start release only after", meta[31]["next_action"]["value"])
-        self.assertIsNone(meta[31]["approval"])  # a finished review is not an approval
+        # A finished review is not an approval: it is offered for one, with nothing granted.
+        self.assertEqual((meta[31]["approval"], meta[31]["next_action"]["source"]), ("pending", "approval_request"))
+        self.assertNotIn("release_granted", self.ticket(31)["authorization"])
         self.assertEqual(meta[32]["next_action"], {"value": "Run the smoke", "source": "checkpoint"})
-        self.assertEqual({n: self.path(n).read_bytes() for n in (30, 31, 32, 34)}, before)  # presentation wrote nothing
+        self.assertEqual({n: self.path(n).read_bytes() for n in (30, 32, 34)}, before)  # presentation wrote nothing
         card = self.call("PATCH", "/api/tasks/30", {"owner": "Norman", "next_action": "Wait", "expected_revision": 0})[1]
         self.assertEqual((card["card"]["meta"]["owner"]["source"], card["card"]["meta"]["next_action"]["value"]),
                          ("board", "Wait"))
@@ -453,6 +489,9 @@ class ExecutionEvidence(ApprovalFixture):
         card = self.board()[50]
         self.assertEqual(card["meta"]["next_action"]["source"], "approval_request")
         self.assertIn("Execute approved commit now",card["meta"]["next_action"]["value"])
+        self.assertIsNone(card["meta"]["approval"])
+        self.assertIsNone(card["meta"]["approval_action"])
+        self.assertEqual(card["approvals"][-1]["state"], "approved")
         self.assertIn(f"nlh approval execute 50 --request {commit['id']}", card["meta"]["next_action"]["value"])
 
         # The workflow may be approved before the commit runs; completion still waits for execution.
@@ -571,7 +610,8 @@ class ExecutionEvidence(ApprovalFixture):
         self.assertEqual(self.files(54), before)
 
         # A success from the previous cycle does not satisfy a workflow approved in the new one.
-        self.gated(55)
+        # An explicitly required operation must be granted and performed in every cycle.
+        self.gated(55, required_approvals=["commit"])
         earlier = self.approve(55, "commit")
         self.assertEqual(self.execute(55, earlier, *ok)[0], 0)
         self.rebuild_graph(55, "2030-02-02T00:00:00+00:00")
@@ -763,14 +803,15 @@ class ApprovalPage(ApprovalFixture):
         shots = self.page("#kanban", responses, [{"snapshot": "board"}])
         fields = shots["board"]["kanban"]["fields"]["33"]
         self.assertEqual(fields["owner"], "Unassigned")
-        self.assertIn("Human decision needed", fields["next"])
-        self.assertEqual(fields["nextSource"], "from the approval request")
-        self.assertIn("approval pending: workflow_complete", shots["board"]["kanban"]["flags"]["33"])
+        self.assertIn("Review the pending approval", fields["next"])
+        self.assertEqual(fields["nextSource"], "Current pending approval. Exact request and binding remain in Inspect.")
+        self.assertIn("Awaiting approval", shots["board"]["kanban"]["flags"]["33"])
+        self.assertNotIn("approval pending: workflow_complete", shots["board"]["kanban"]["flags"]["33"])
 
         button = '.approval[data-request="33-workflow_complete-1"] button[data-decision="approve"]'
         shots = self.page("#inspect/33", responses, [{"snapshot": "open"}, {"click": button}, {"snapshot": "decided"}])
         self.assertEqual(shots["open"]["approvals"], [{"id": "33-workflow_complete-1", "state": "pending",
-                                                       "buttons": ["Approve", "Request Changes", "Defer"]}])
+                                                       "buttons": ["Approve", "Request changes", "Defer"]}])
         self.assertIn(request["binding_token"], shots["open"]["inspect"])
         # Approve sends exactly the offered request and binding; no note field is offered or sent.
         self.assertEqual(shots["decided"]["requests"], [{"path": "/api/tasks/33/approval/decide", "method": "POST",
@@ -788,14 +829,20 @@ class ApprovalPage(ApprovalFixture):
         revision = self.board()[2]["board"]["revision"]
         self.assertEqual(self.call("PATCH", "/api/tasks/2", {"details": "Canonical follow-up details",
                                                               "expected_revision": revision})[0], 200)
-        request = self.ask(2, "task_close")
+        # A pending commit request (task_close, used here before, is retired).
+        self.write({**self.ticket(2), "authorization": {"granted": True}, "release_required": True})
+        self.run_graph(2, finish_release=False)
+        request = self.ask(2, "commit")
         shot = self.page("#inspect/2", self.real(), [{"snapshot": "open"}])["open"]
         self.assertIn("Completed runs", shot["inspect"])  # the run report is still there
         for text in ("Follow-up of", "Task #1", "Canonical follow-up details", "History", "relate",
                      "approval request"):
             self.assertIn(text, shot["inspect"])
-        self.assertEqual(shot["approvals"], [{"id": request["id"], "state": "pending",
-                                              "buttons": ["Approve", "Request Changes", "Defer"]}])
+        # The passed review also has its own automatically prepared final review. Each request shows exactly once.
+        buttons = ["Approve", "Request changes", "Defer"]
+        self.assertCountEqual(shot["approvals"], [{"id": request["id"], "state": "pending", "buttons": ["Approve local commit", "Request changes", "Defer"]},
+                                                  {"id": "2-workflow_complete-2", "state": "pending", "buttons": buttons}])
+        self.assertEqual(self.ticket(2)["approval_requests"][-1]["via"], "final_review_sync")
 
     def test_request_changes_opens_a_required_field_and_sends_only_valid_feedback_on_submit(self):
         self.gated(44)
@@ -854,7 +901,7 @@ class ApprovalPage(ApprovalFixture):
         doc = self.ticket(46)
         doc["approval_requests"][0]["decision"]["note"] = None  # an earlier decision made without feedback
         self.write(doc)
-        self.write(graph_ticket(47, authorization={"granted": True}))
+        self.write(graph_ticket(47, authorization={"granted": True}, release_required=True))
         self.run_graph(47, finish_release=False)
         commit = self.ask(47, "commit")
         self.call("POST", "/api/tasks/47/approval/decide", self.decide_body(commit))
@@ -863,7 +910,14 @@ class ApprovalPage(ApprovalFixture):
         for shot in shots.values():
             for panel in shot["approvalPanels"]:
                 self.assertIsNone(panel["feedback"])  # no lingering feedback UI on decided requests
-            self.assertTrue(all(a["buttons"] == [] for a in shot["approvals"]))
+        for task_id in (45, 46):  # a decided final review stands: nothing new is offered in answer to it
+            self.assertTrue(all(a["buttons"] == [] for a in shots[task_id]["approvals"]))
+            self.assertEqual({r["action"] for r in self.ticket(task_id)["approval_requests"]}, {"workflow_complete"})
+        # Deciding the commit leaves no buttons on it; task 47's final review is a separate, still undecided request.
+        self.assertCountEqual(shots[47]["approvals"], [
+            {"id": commit["id"], "state": "approved", "buttons": []},
+            {"id": "47-workflow_complete-2", "state": "pending", "buttons": ["Approve", "Request changes", "Defer"]}])
+        self.assertEqual(self.ticket(47)["approval_requests"][-1]["decision"], None)
         five = {p["id"]: p["decided"] for p in shots[45]["approvalPanels"]}
         self.assertTrue(five[changed["id"]].startswith("Changes requested by"), five)
         self.assertIn("This request is decided, so it offers no buttons.", five[changed["id"]])
@@ -872,7 +926,7 @@ class ApprovalPage(ApprovalFixture):
         old = shots[46]["approvalPanels"][0]["decided"]
         self.assertIn("No feedback was supplied with this earlier decision.", old)
         self.assertNotIn("Feedback:", old)
-        approved = shots[47]["approvalPanels"][0]["decided"]
+        approved = {p["id"]: p["decided"] for p in shots[47]["approvalPanels"]}[commit["id"]]
         self.assertTrue(approved.startswith("Approved by"))
         self.assertIn("Next: Authorized next action: the existing agent may now commit", approved)
         self.assertIn("merge and publish each need their own approval", approved)

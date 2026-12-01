@@ -111,7 +111,9 @@ class TaskStartTests(unittest.TestCase):
     def test_completed_archived_task_is_reused_without_reopening(self):
         first = self.start("--title", "Completed", "--external-id", "key")
         task_id = first["task_id"]
-        closed = self.board.close(task_id, expected_revision=1, actor="human", now=cli._now(), note="Done")
+        # Completed through the gated agent completion (manual Mark Done is retired).
+        closed = self.board.complete_work(task_id, expected_revision=1, actor="codex-lifecycle", now=cli._now(),
+                                          note="Done")
         self.board.archive(task_id, expected_revision=closed["board"]["revision"], actor="human", now=cli._now())
         before = self.board.read_ticket(task_id)
         self.assertFalse(self.start("--external-id", "key")["created"])
@@ -164,6 +166,81 @@ class TaskStartTests(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn("not readable JSON", err)
         self.assertEqual(self.board.ticket_ids(), [first["task_id"], duplicate["task_id"]])
+
+
+class TaskPreparationCliTests(unittest.TestCase):
+    """Intake definitions, `nlh task prepare` and `nlh task readiness`; isolated store, no provider, no probe."""
+
+    command = TaskStartTests.command
+    start = TaskStartTests.start
+
+    def setUp(self):
+        TaskStartTests.setUp(self)
+        from harmony import task_execution
+        probe = mock.patch.object(task_execution, "PROBE", lambda project_root, settings: [])
+        probe.start()
+        self.addCleanup(probe.stop)
+
+    def test_intake_records_an_explicit_definition_and_reports_what_is_missing(self):
+        created = self.start("--title", "Export", "--details", "Export CSV", "--in-scope", "CSV button",
+                             "--criterion", "CSV downloads", "--criterion", "tests pass")
+        ticket = self.board.read_ticket(created["task_id"])
+        self.assertEqual(ticket["scope"], {"summary": "Export CSV", "in_scope": ["CSV button"]})
+        self.assertEqual(ticket["acceptance_criteria"], ["CSV downloads", "tests pass"])
+        self.assertEqual(ticket["definition_provenance"]["origin"], "agent_intake")
+        self.assertFalse(ticket["authorization"]["granted"])
+        self.assertTrue(created["definition"]["complete"])
+        legacy = self.start("--new", "--title", "Legacy", "--details", "Only a brief")
+        self.assertEqual(legacy["definition"]["missing"], ["acceptance_criteria"])
+        self.assertFalse(self.board.read_ticket(legacy["task_id"]).get("acceptance_criteria"))
+        code, _, err = self.command("start", "--new", "--title", "Bad", "--criterion", "ok")
+        self.assertEqual(code, 2)
+        self.assertIn("at least 3 characters", err)
+        _, out, _ = self.command("list", "--json")
+        listed = {t["task_id"]: t for t in json.loads(out)["tasks"]}
+        self.assertEqual(listed[legacy["task_id"]]["definition_missing"], ["acceptance_criteria"])
+
+    def test_prepare_propose_then_save_changes_only_the_definition(self):
+        task_id = self.start("--title", "Legacy", "--details", "Only a brief")["task_id"]
+        before = self.board.read_ticket(task_id)
+        code, out, err = self.command("prepare", "propose", "--task-id", str(task_id), "--expected-revision",
+                                      str(before["board"]["revision"]), "--criterion", "brief is met", "--json")
+        self.assertEqual(code, 0, err)
+        proposed = json.loads(out)
+        self.assertEqual(proposed["proposal"]["state"], "unreviewed")
+        self.assertFalse(self.board.read_ticket(task_id).get("acceptance_criteria"))
+        code, out, err = self.command("prepare", "save", "--task-id", str(task_id), "--expected-revision",
+                                      str(proposed["revision"]), "--proposal", proposed["proposal"]["id"],
+                                      "--by", "human", "--json")
+        self.assertEqual(code, 0, err)
+        after = self.board.read_ticket(task_id)
+        self.assertEqual(after["acceptance_criteria"], ["brief is met"])
+        self.assertEqual(after["definition_provenance"]["by"], "human")
+        for key in ("authorization", "approvals", "status"):
+            self.assertEqual(before.get(key), after.get(key))
+        from harmony import task_execution
+        ledger = task_execution.Ledger(self.project / ".workflow", task_id).load()  # save only took its lock
+        self.assertEqual((ledger["active"], ledger["pending_intent"], ledger["history"]), (None, None, []))
+        code, _, err = self.command("prepare", "save", "--task-id", str(task_id), "--expected-revision", "1",
+                                    "--criterion", "other criterion")
+        self.assertEqual(code, 2)
+        self.assertIn("revision", err)
+
+    def test_readiness_is_read_only_and_exits_3_with_remedies(self):
+        task_id = self.start("--title", "Legacy", "--details", "Only a brief")["task_id"]
+        before = self.board.read_ticket(task_id)
+        code, out, err = self.command("readiness", "--task-id", str(task_id), "--json")
+        self.assertEqual(code, 3, err)
+        report = json.loads(out)["readiness"]
+        self.assertFalse(report["ready"])
+        self.assertFalse(report["grants_execution"])
+        states = {c["id"]: c["state"] for c in report["checks"]}
+        self.assertEqual((states["definition"], states["configuration"], states["authentication"]),
+                         ("problem", "problem", "unknown"))
+        self.assertEqual(before, self.board.read_ticket(task_id))
+        code, out, _ = self.command("readiness", "--task-id", str(task_id))
+        self.assertEqual(code, 3)
+        self.assertIn("remedy:", out)
 
 
 if __name__ == "__main__":

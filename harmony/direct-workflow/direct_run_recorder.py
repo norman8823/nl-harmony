@@ -155,7 +155,8 @@ DEFAULT_RECORDS_DIR = ".direct-runs"
 ROLES = ("writer", "correction", "planner", "reviewer", "investigator", "other")
 # Display names; the stored role values stay as they were for v2 readers.
 ROLE_LABELS = {"writer": "Implementer", "correction": "Correction", "planner": "Planner",
-               "reviewer": "Reviewer", "investigator": "Investigator", "other": "Other"}
+               "reviewer": "Reviewer", "investigator": "Investigator", "other": "Other",
+               "direct": "Direct session"}
 PROVIDERS = ("claude", "codex")
 # Billing would silently move from the subscription login to an API key.
 API_KEY_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
@@ -310,14 +311,19 @@ def _codex_model(argv: list[str]) -> str | None:
     return None
 
 
-def check_codex_invocation(argv: list[str], role: str, env: dict[str, str]) -> str:
+def check_codex_invocation(argv: list[str], role: str, env: dict[str, str], cwd: Path | None = None) -> str:
     """A recordable Codex run: `codex exec --json` with an explicit model, in a
     role that never writes or publishes. Returns the model."""
     if role in GUARDED_ROLES:
-        raise RefusedError(
-            f"the {role} must be an explicit-model Claude run behind the PR guard; "
-            "Codex runs record as planner, reviewer, investigator or other"
-        )
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        from harmony.managed_invocations import codex_writer
+        model = _codex_model(argv)
+        effort = next((value.split('=', 1)[1] for value in _flag_values(argv, '-c')
+                       if value.startswith('model_reasoning_effort=')), '')
+        if not model or effort not in ('minimal', 'low', 'medium', 'high', 'xhigh') \
+                or argv != codex_writer(model, effort, cwd or Path.cwd()):
+            raise RefusedError(f'the {role} needs the exact scoped managed Codex write invocation; '
+                               'unrestricted Codex implementation is refused')
     if "exec" not in argv[1:]:
         raise RefusedError("the run must be non-interactive (`codex exec ...`)")
     if "--json" not in argv:
@@ -342,7 +348,7 @@ def check_invocation(
     that does not load the release-settings PR guard. A `codex` argv is
     checked by `check_codex_invocation`. Returns the model."""
     if claude_argv and provider_of(claude_argv) == "codex":
-        return check_codex_invocation(claude_argv, role, env)
+        return check_codex_invocation(claude_argv, role, env, cwd)
     if not claude_argv or os.path.basename(claude_argv[0]) != "claude":
         raise RefusedError("the wrapped command must be the `claude` or `codex` CLI itself")
     if not any(arg in ("-p", "--print") for arg in claude_argv):
@@ -1610,6 +1616,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     if claude_argv and claude_argv[0] == "--":
         claude_argv = claude_argv[1:]
     env = dict(os.environ)
+    env["HARMONY_RECORDING_RUN"] = "1"
     investigator = args.role == INVESTIGATOR_ROLE
     repository: dict[str, Any] | None = None
     try:
@@ -1748,6 +1755,18 @@ def _launch(args: argparse.Namespace, claude_argv: list[str], env: dict[str, str
             launch_failed, repository: dict[str, Any] | None, signal_state=None) -> int:
     """Start the reserved run (in `cwd` when isolated), tee its stdout and write its record."""
     # Append to the stream file this process reserved (created empty above).
+    managed = env.get("HARMONY_ORCHESTRATION_QUEUE")
+    watcher = None
+    interrupted, watch_done = threading.Event(), threading.Event()
+    if managed:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        from harmony import orchestration_stop
+        if orchestration_stop.requested(managed):
+            launch_failed("Orchestration stopped before provider launch; nothing launched")
+            record = json.loads(record_path.read_text(encoding="utf-8"))
+            record.update(interrupted_by="orchestration_stop", provider_started=False)
+            _write(record, record_path)
+            return 127
     with open(stream_path, "a", encoding="utf-8") as sink:
         process = thread = done = None
         try:
@@ -1755,7 +1774,8 @@ def _launch(args: argparse.Namespace, claude_argv: list[str], env: dict[str, str
                 signal_state["launching_process"] = True
             try:
                 process = subprocess.Popen(
-                    claude_argv, stdout=subprocess.PIPE, text=True, env=env, cwd=cwd
+                    claude_argv, stdout=subprocess.PIPE, text=True, env=env, cwd=cwd,
+                    start_new_session=bool(managed)
                 )
             except OSError as exc:
                 launch_failed(f"{type(exc).__name__}: {exc.strerror or exc}")
@@ -1767,6 +1787,10 @@ def _launch(args: argparse.Namespace, claude_argv: list[str], env: dict[str, str
                     pending = signal_state.pop("pending_signal", None)
                     if pending is not None:
                         raise Terminated(pending)
+            if managed:
+                watcher = threading.Thread(target=orchestration_stop.monitor,
+                    args=(process, managed, watch_done, interrupted), daemon=True)
+                watcher.start()
             lock, done, dirty = threading.Lock(), threading.Event(), threading.Event()
 
             def flusher() -> None:
@@ -1792,12 +1816,17 @@ def _launch(args: argparse.Namespace, claude_argv: list[str], env: dict[str, str
                         telemetry.feed(event, _now())
                 dirty.set()
             exit_code = process.wait()
+            if managed:
+                orchestration_stop.wait_group(process, interrupted)
         except BaseException as exc:
             # Interrupted: an isolated run must be gone before its worktree is removed.
             if cwd is not None and process is not None:
                 exc.child_exit = _stop(process)
             raise
         finally:
+            watch_done.set()
+            if watcher is not None:
+                watcher.join(timeout=3)
             if done is not None:
                 done.set()
             if thread is not None and thread.is_alive():
@@ -1825,6 +1854,10 @@ def _launch(args: argparse.Namespace, claude_argv: list[str], env: dict[str, str
         telemetry=telemetry.snapshot(),
         repository=repository,
     )
+    if interrupted.is_set():
+        # This is a complete final record with known exit, stream and usage,
+        # unlike a recorder lost before it could establish child shutdown.
+        record.update(interrupted_by="orchestration_stop")
     _write(record, record_path)
     print(f"direct_run_recorder: record {record_path}", file=sys.stderr)
     return exit_code

@@ -115,7 +115,20 @@ def iter_record_paths(directory: Path) -> list[Path]:
     )
 
 
-def load_task_records(directory: Path, task_id: str) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+def record_snapshot(directory: Path, *, record_reader=None) -> list[tuple[Path, dict[str, Any]]]:
+    """Parse one request's records once. Never retain snapshots between refreshes."""
+    rows = []
+    for path in iter_record_paths(directory):
+        try:
+            raw = record_reader(path) if record_reader else json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(raw, dict) and raw.get("schema") == recorder.SCHEMA:
+            rows.append((path, raw))
+    return rows
+
+
+def load_task_records(directory: Path, task_id: str, *, record_reader=None, snapshot=None) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     """Completed records of one task, plus records skipped and why.
 
     A `reserved` (running or interrupted) or `launch_failed` record is not a
@@ -125,9 +138,11 @@ def load_task_records(directory: Path, task_id: str) -> tuple[list[dict[str, Any
     """
     task_id = str(task_id)
     found, skipped = [], []
-    for path in iter_record_paths(directory):
+    rows = snapshot if snapshot is not None else ((path, None) for path in iter_record_paths(directory))
+    for path, raw in rows:
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            if snapshot is None:
+                raw = record_reader(path) if record_reader else json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         if not isinstance(raw, dict) or raw.get("schema") != recorder.SCHEMA:
@@ -141,19 +156,15 @@ def load_task_records(directory: Path, task_id: str) -> tuple[list[dict[str, Any
                 skipped.append({"path": str(path), "why": f"record status {status!r}, not a completed run"})
             continue
         if str(raw.get("task_id")) == task_id:
-            raw.setdefault("_path", str(path))
+            raw["_path"] = str(path)  # provenance comes from the file read, never embedded metadata
             found.append(raw)
     return found, skipped
 
 
-def task_ids_with_records(directory: Path) -> list[str]:
+def task_ids_with_records(directory: Path, *, snapshot=None) -> list[str]:
     """Task ids named by completed or running records (reserved ones name none)."""
     ids = set()
-    for path in iter_record_paths(directory):
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
+    for path, raw in snapshot if snapshot is not None else record_snapshot(directory):
         if isinstance(raw, dict) and raw.get("schema") == recorder.SCHEMA and raw.get("task_id") is not None \
                 and raw.get("status") in (None, "running"):
             ids.add(str(raw["task_id"]))
@@ -534,6 +545,7 @@ def summarize_task(
             "model": _value((record.get("model") or {}).get("requested")),
             "model_reported": _reported_models(record),
             "started_at": record.get("started_at"),
+            "status": record.get("status"),
             "duration_ms": run_duration(record),
             "tokens": {f: tokens[f] for f in TOKEN_FIELDS},
             "estimated_list_cost_usd": attributable_estimate(record)["value"],
@@ -633,8 +645,8 @@ def summarize_task(
     }
 
 
-def summarize_task_dir(directory: Path, task_id: str, **kwargs: Any) -> dict[str, Any]:
-    records, skipped = load_task_records(directory, task_id)
+def summarize_task_dir(directory: Path, task_id: str, *, record_reader=None, snapshot=None, **kwargs: Any) -> dict[str, Any]:
+    records, skipped = load_task_records(directory, task_id, record_reader=record_reader, snapshot=snapshot)
     return summarize_task(records, task_id, skipped=skipped, **kwargs)
 
 
@@ -1000,7 +1012,7 @@ def confirm_active(raw: dict[str, Any], alive: bool | None, probe=None) -> dict[
 
 
 def live_runs(directory: Path, task_id: str | None = None, now: dt.datetime | None = None,
-              probe=None) -> list[dict[str, Any]]:
+              probe=None, *, snapshot=None) -> list[dict[str, Any]]:
     """Running snapshots (status `running`), newest first; never counted as completed runs.
 
     `active.confirmed` is the stricter proof the overview uses (see
@@ -1008,11 +1020,7 @@ def live_runs(directory: Path, task_id: str | None = None, now: dt.datetime | No
     """
     now = now or dt.datetime.now(dt.timezone.utc)
     out = []
-    for path in iter_record_paths(directory):
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
+    for path, raw in snapshot if snapshot is not None else record_snapshot(directory):
         if not isinstance(raw, dict) or raw.get("schema") != recorder.SCHEMA or raw.get("status") != "running":
             continue
         if task_id is not None and str(raw.get("task_id")) != str(task_id):
@@ -1084,11 +1092,11 @@ def _phases(graph: dict[str, Any] | None, summary: dict[str, Any], live: list[di
 
 
 def task_observability(directory: Path, task_id: str, *, graph: dict[str, Any] | None = None,
-                       now: dt.datetime | None = None) -> dict[str, Any]:
+                       now: dt.datetime | None = None, snapshot=None) -> dict[str, Any]:
     """Everything the companion shows for one task, from the same calculations as the CLI."""
-    records, skipped = load_task_records(directory, task_id)
+    records, skipped = load_task_records(directory, task_id, snapshot=snapshot)
     summary = summarize_task(records, task_id, skipped=skipped)
-    live = live_runs(directory, task_id, now)
+    live = live_runs(directory, task_id, now, snapshot=snapshot)
     return {
         "task_id": str(task_id),
         "summary": summary,

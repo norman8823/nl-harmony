@@ -1,0 +1,24 @@
+{
+  "test_suites": [
+    {
+      "directory": "harmony/task-board/tests",
+      "pattern": "test_completion_notifications.py",
+      "ui": true,
+      "proves": {
+        "AC3": [
+          "CompletionBrowser.test_desktop_narrow_dismiss_restart_expiry_and_recomplete"
+        ],
+        "AC4": [
+          "CompletionBrowser.test_desktop_narrow_dismiss_restart_expiry_and_recomplete"
+        ],
+        "AC5": [
+          "CompletionBrowser.test_desktop_narrow_dismiss_restart_expiry_and_recomplete"
+        ],
+        "AC6": [
+          "CompletionBrowser.test_desktop_narrow_dismiss_restart_expiry_and_recomplete",
+          "CompletionApplication.test_desktop_narrow_default_and_explicit_acceptance_through_real_handlers"
+        ]
+      }
+    }
+  ]
+}

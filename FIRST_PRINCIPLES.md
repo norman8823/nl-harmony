@@ -1,6 +1,6 @@
 # First principles for the direct agent workflow
 
-1. **Start from the task’s acceptance criteria and current state.** Load the checkpoint, graph, and pointed evidence before broad repository history. Read more only when a specific question requires it.
+1. **Start from the task’s acceptance criteria and current state.** Load the checkpoint, graph, and pointed evidence before broad repository history. Consult only relevant durable lessons for related work or recurring failures, following [AGENTS.md](AGENTS.md#durable-lessons-at-wrap); current instructions and verified state win. Read more only when a specific question requires it.
 
 2. **Give each model a distinct job.** Use one implementation writer and one independent, targeted reviewer by default. Send material findings back to the same writer. Re-review only when the correction materially changes code, architecture, security boundaries, or acceptance criteria.
 

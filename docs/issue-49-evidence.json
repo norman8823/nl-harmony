@@ -1,0 +1,780 @@
+{
+  "kind": "issue49-review-evidence/v1",
+  "acceptance": "draft; real-provider and actual-modal acceptance outstanding",
+  "environment": {
+    "macOS": "26.5",
+    "python": "3.14.6",
+    "node": "v22.18.0",
+    "chrome": "157.0.8103.79",
+    "git": "git version 2.51.0",
+    "codex": "codex-cli 0.171.0"
+  },
+  "accepted_base": "d2af88c33efa8e1cebf0c050b36644366d7f48ef",
+  "source_manifest_sha256": "64d37937aba64fe78dc4a48261eba1103847c2efcf222acbf8930cf552ab7e4b",
+  "reproduction": {
+    "cases": 2,
+    "intentional_contract_failures": 1,
+    "passing_existing_grant_controls": 1,
+    "isolated_baseline_replay": "same outcome",
+    "lesson": "LL-0011",
+    "original_before_fix": {
+      "task_status": "DONE",
+      "served_proof": "verified",
+      "pending_commit_requests": 0,
+      "checkpoints": 0,
+      "reviewed_files": [
+        {
+          "path": "static/calculator.js",
+          "served": null,
+          "reviewed_sha256": "04205db3a26de3c1d9c6de2e5e0d432a7d3a5172b673f191a47880a05b841865",
+          "runtime_sha256": "04205db3a26de3c1d9c6de2e5e0d432a7d3a5172b673f191a47880a05b841865",
+          "served_sha256": null
+        },
+        {
+          "path": "static/index.html",
+          "served": null,
+          "reviewed_sha256": "ce9811ef4ccbf7daebddfbcc602aa7915163c6ae54eb30bb1e3e8134e37b7100",
+          "runtime_sha256": "ce9811ef4ccbf7daebddfbcc602aa7915163c6ae54eb30bb1e3e8134e37b7100",
+          "served_sha256": null
+        },
+        {
+          "path": "static/styles.css",
+          "served": null,
+          "reviewed_sha256": "19d8dfc2f96b69a7f51b30cf40a577637ac4ebee6dffd1133e72b1331dc3ff2e",
+          "runtime_sha256": "19d8dfc2f96b69a7f51b30cf40a577637ac4ebee6dffd1133e72b1331dc3ff2e",
+          "served_sha256": null
+        }
+      ],
+      "git": {
+        "base": "f3a836f2de37f378593ba0f3355a33cb7812ed67",
+        "head": "f3a836f2de37f378593ba0f3355a33cb7812ed67",
+        "branch": "task/2-build-calculator",
+        "status": "?? static/",
+        "launched": [
+          [
+            2,
+            "2-w1"
+          ]
+        ],
+        "provider_processes": 0
+      },
+      "original_record_sha256": {
+        "git.json": "5e96245fa01f115880009960e3bcd6c428a932a0ef86e22ff71c5378725dcdcc",
+        "workflow/tickets/2.json": "7515a9f8d0d4b7fdde1914d1ddffe8d523b8d085a070def0dea8868bedd84cac",
+        "workflow/executions/2.json": "4e83ca9265bd426a8b1daef5f6ca85835586d29460cff2f50b4ac87225fb259c",
+        "workflow/executions/2/2-w1.served.json": "238df88ce863d897969be629ab151abbf692573d991cc75e34c3bb097bb0ba45"
+      }
+    }
+  },
+  "corrected_direct_fetch_baseline": {
+    "baseline_commit": "a38b30e3c09e51adef5f075d7f7a455658613494",
+    "cases": [
+      "test_issue49_handoff_integration.DirectCompletionHandoff.test_no_commit_grant_exposes_immediate_commit_decision_and_holds_successor",
+      "test_issue49_handoff_integration.DirectCompletionHandoff.test_task_scoped_grant_checkpoints_direct_predecessor_and_dispatches_successor_once"
+    ],
+    "result": "1 missing-commit-decision failure, 1 passing grant control",
+    "direct_served_byte_hashes": "non-null and equal to reviewed/runtime hashes in both cases",
+    "isolated_source_export": true,
+    "production_checkout_modified": false,
+    "fixture_sha256": "b29f14bcf2c52fb62631b0d10187c2f5092aa5b5864265e1b693f299961a0074"
+  },
+  "final_suites": {
+    "relevant-suite-exact-fetch-final": {
+      "exit_code": 0,
+      "seconds": 1242.022,
+      "source_unchanged": true,
+      "tests_run": 1011,
+      "skipped": 1,
+      "log_sha256": "24808b4090a37e6abebfe684fc4bce547422151cd9c2d04438c6e52c86223959"
+    },
+    "ui-security-suite-settlement-final": {
+      "exit_code": 0,
+      "seconds": 273.488,
+      "source_unchanged": true,
+      "tests_run": 271,
+      "skipped": 2,
+      "log_sha256": "60d2273715dee8e3a88310bf52d8191652bbe1972e4b0d77c0f26559cc4b947f"
+    }
+  },
+  "ui_source_relationship": {
+    "only_source_delta_since_ui": [
+      "harmony/task-board/tests/test_issue49_process_integration.py",
+      "harmony/task-board/tests/test_workflow_smoothing.py",
+      "harmony/task-board/tests/test_issue49_handoff_integration.py"
+    ],
+    "production_unchanged_since_ui": true
+  },
+  "process_journeys": [
+    {
+      "case": "test_companion_commit_click_hands_off_in_real_processes",
+      "tasks": [
+        {
+          "task_id": 2,
+          "workflow_id": "2-w1",
+          "outcome": "completed",
+          "execution_approvals": 1,
+          "claimed_at": "2026-11-21T21:22:34Z",
+          "ended_at": "2026-11-21T21:22:37Z",
+          "base_sha": "a2324ffa161858556a578a230f4a18c991ce9b04",
+          "carried": [],
+          "checkpoints": [
+            {
+              "sha": "3338d57cc5ebb49041b359bf50c4cbbb284c7525",
+              "label": "reviewed",
+              "paths": [
+                "static/calculator.js",
+                "static/index.html",
+                "static/styles.css"
+              ],
+              "request_id": "2-commit-2",
+              "workflow_id": "2-w1"
+            }
+          ],
+          "provider_phases": [
+            {
+              "role": "writer",
+              "state": "recorded",
+              "readiness": true
+            },
+            {
+              "role": "reviewer",
+              "state": "recorded",
+              "readiness": true
+            }
+          ],
+          "validation_states": {
+            "tests/test_calculator.py": "passed"
+          },
+          "served_proof": {
+            "state": "verified",
+            "files": [
+              {
+                "path": "static/calculator.js",
+                "served": "/static/calculator.js",
+                "reviewed_sha256": "04205db3a26de3c1d9c6de2e5e0d432a7d3a5172b673f191a47880a05b841865",
+                "runtime_sha256": "04205db3a26de3c1d9c6de2e5e0d432a7d3a5172b673f191a47880a05b841865",
+                "served_sha256": "04205db3a26de3c1d9c6de2e5e0d432a7d3a5172b673f191a47880a05b841865"
+              },
+              {
+                "path": "static/index.html",
+                "served": "/static/index.html",
+                "reviewed_sha256": "ce9811ef4ccbf7daebddfbcc602aa7915163c6ae54eb30bb1e3e8134e37b7100",
+                "runtime_sha256": "ce9811ef4ccbf7daebddfbcc602aa7915163c6ae54eb30bb1e3e8134e37b7100",
+                "served_sha256": "ce9811ef4ccbf7daebddfbcc602aa7915163c6ae54eb30bb1e3e8134e37b7100"
+              },
+              {
+                "path": "static/styles.css",
+                "served": "/static/styles.css",
+                "reviewed_sha256": "19d8dfc2f96b69a7f51b30cf40a577637ac4ebee6dffd1133e72b1331dc3ff2e",
+                "runtime_sha256": "19d8dfc2f96b69a7f51b30cf40a577637ac4ebee6dffd1133e72b1331dc3ff2e",
+                "served_sha256": "19d8dfc2f96b69a7f51b30cf40a577637ac4ebee6dffd1133e72b1331dc3ff2e"
+              }
+            ],
+            "widths": {
+              "desktop": true,
+              "narrow": true
+            }
+          }
+        },
+        {
+          "task_id": 3,
+          "workflow_id": "3-w1",
+          "outcome": "completed",
+          "execution_approvals": 1,
+          "claimed_at": "2026-11-21T21:22:40Z",
+          "ended_at": "2026-11-21T21:22:43Z",
+          "base_sha": "3338d57cc5ebb49041b359bf50c4cbbb284c7525",
+          "carried": [
+            {
+              "task_id": 2,
+              "sha": "3338d57cc5ebb49041b359bf50c4cbbb284c7525"
+            }
+          ],
+          "checkpoints": [
+            {
+              "sha": "c41bd7fa779ff20f40571daf6d3ad2bd5510e088",
+              "label": "reviewed",
+              "paths": [
+                "static/calculator.js",
+                "tests/test_calculator.py"
+              ],
+              "request_id": "3-commit-2",
+              "workflow_id": "3-w1"
+            }
+          ],
+          "provider_phases": [
+            {
+              "role": "writer",
+              "state": "recorded",
+              "readiness": true
+            },
+            {
+              "role": "reviewer",
+              "state": "recorded",
+              "readiness": true
+            }
+          ],
+          "validation_states": {
+            "tests/test_calculator.py": "passed"
+          },
+          "served_proof": {
+            "state": "verified",
+            "files": [
+              {
+                "path": "static/calculator.js",
+                "served": "/static/calculator.js",
+                "reviewed_sha256": "39162348eb03ad64bb25858027b3385106d17db0c2d914c06bd8d8b7447b2353",
+                "runtime_sha256": "39162348eb03ad64bb25858027b3385106d17db0c2d914c06bd8d8b7447b2353",
+                "served_sha256": "39162348eb03ad64bb25858027b3385106d17db0c2d914c06bd8d8b7447b2353"
+              }
+            ],
+            "widths": {
+              "desktop": true,
+              "narrow": true
+            }
+          }
+        }
+      ],
+      "scripted_provider_calls": 4,
+      "real_provider_model_invocations": 0,
+      "mcp_permission_prompts": null,
+      "in_process_worker_calls": 0,
+      "native_companion_actions": [
+        "approve_commit"
+      ],
+      "real_human_interventions": null,
+      "queue_transitions": [
+        {
+          "task_id": 3,
+          "workflow_id": null,
+          "outcome": "queued",
+          "at": "2026-11-21T21:22:35Z"
+        },
+        {
+          "task_id": 2,
+          "workflow_id": null,
+          "outcome": "handoff_held",
+          "at": "2026-11-21T21:22:35Z"
+        },
+        {
+          "task_id": 2,
+          "workflow_id": null,
+          "outcome": "handoff_held",
+          "at": "2026-11-21T21:22:37Z"
+        },
+        {
+          "task_id": 2,
+          "workflow_id": null,
+          "outcome": "handoff_held",
+          "at": "2026-11-21T21:22:37Z"
+        },
+        {
+          "task_id": 2,
+          "workflow_id": null,
+          "outcome": "checkpointed",
+          "at": "2026-11-21T21:22:40Z"
+        },
+        {
+          "task_id": 3,
+          "workflow_id": "3-w1",
+          "outcome": "dispatched",
+          "at": "2026-11-21T21:22:40Z"
+        },
+        {
+          "task_id": 3,
+          "workflow_id": "3-w1",
+          "outcome": "succeeded",
+          "at": "2026-11-21T21:22:43Z"
+        },
+        {
+          "task_id": 3,
+          "workflow_id": null,
+          "outcome": "checkpointed",
+          "at": "2026-11-21T21:22:43Z"
+        }
+      ]
+    },
+    {
+      "case": "test_companion_retry_recovers_a_refused_commit_without_another_model_run",
+      "tasks": [
+        {
+          "task_id": 2,
+          "workflow_id": "2-w1",
+          "outcome": "completed",
+          "execution_approvals": 1,
+          "claimed_at": "2026-11-21T21:22:46Z",
+          "ended_at": "2026-11-21T21:22:49Z",
+          "base_sha": "510975a579ec0bc7a5ccce79a82497799302d9bd",
+          "carried": [],
+          "checkpoints": [
+            {
+              "sha": "ed8e1db638182cc07bafb1eb319c8b822c7576ab",
+              "label": "reviewed",
+              "paths": [
+                "static/calculator.js",
+                "static/index.html",
+                "static/styles.css"
+              ],
+              "request_id": "2-commit-2",
+              "workflow_id": "2-w1"
+            }
+          ],
+          "provider_phases": [
+            {
+              "role": "writer",
+              "state": "recorded",
+              "readiness": true
+            },
+            {
+              "role": "reviewer",
+              "state": "recorded",
+              "readiness": true
+            }
+          ],
+          "validation_states": {
+            "tests/test_calculator.py": "passed"
+          },
+          "served_proof": {
+            "state": "verified",
+            "files": [
+              {
+                "path": "static/calculator.js",
+                "served": "/static/calculator.js",
+                "reviewed_sha256": "04205db3a26de3c1d9c6de2e5e0d432a7d3a5172b673f191a47880a05b841865",
+                "runtime_sha256": "04205db3a26de3c1d9c6de2e5e0d432a7d3a5172b673f191a47880a05b841865",
+                "served_sha256": "04205db3a26de3c1d9c6de2e5e0d432a7d3a5172b673f191a47880a05b841865"
+              },
+              {
+                "path": "static/index.html",
+                "served": "/static/index.html",
+                "reviewed_sha256": "ce9811ef4ccbf7daebddfbcc602aa7915163c6ae54eb30bb1e3e8134e37b7100",
+                "runtime_sha256": "ce9811ef4ccbf7daebddfbcc602aa7915163c6ae54eb30bb1e3e8134e37b7100",
+                "served_sha256": "ce9811ef4ccbf7daebddfbcc602aa7915163c6ae54eb30bb1e3e8134e37b7100"
+              },
+              {
+                "path": "static/styles.css",
+                "served": "/static/styles.css",
+                "reviewed_sha256": "19d8dfc2f96b69a7f51b30cf40a577637ac4ebee6dffd1133e72b1331dc3ff2e",
+                "runtime_sha256": "19d8dfc2f96b69a7f51b30cf40a577637ac4ebee6dffd1133e72b1331dc3ff2e",
+                "served_sha256": "19d8dfc2f96b69a7f51b30cf40a577637ac4ebee6dffd1133e72b1331dc3ff2e"
+              }
+            ],
+            "widths": {
+              "desktop": true,
+              "narrow": true
+            }
+          }
+        },
+        {
+          "task_id": 3,
+          "workflow_id": "3-w1",
+          "outcome": "completed",
+          "execution_approvals": 1,
+          "claimed_at": "2026-11-21T21:22:53Z",
+          "ended_at": "2026-11-21T21:22:56Z",
+          "base_sha": "ed8e1db638182cc07bafb1eb319c8b822c7576ab",
+          "carried": [
+            {
+              "task_id": 2,
+              "sha": "ed8e1db638182cc07bafb1eb319c8b822c7576ab"
+            }
+          ],
+          "checkpoints": [
+            {
+              "sha": "8c4122863b36e4ff57cb5dcc22c2d7c590d727c9",
+              "label": "reviewed",
+              "paths": [
+                "static/calculator.js",
+                "tests/test_calculator.py"
+              ],
+              "request_id": "3-commit-2",
+              "workflow_id": "3-w1"
+            }
+          ],
+          "provider_phases": [
+            {
+              "role": "writer",
+              "state": "recorded",
+              "readiness": true
+            },
+            {
+              "role": "reviewer",
+              "state": "recorded",
+              "readiness": true
+            }
+          ],
+          "validation_states": {
+            "tests/test_calculator.py": "passed"
+          },
+          "served_proof": {
+            "state": "verified",
+            "files": [
+              {
+                "path": "static/calculator.js",
+                "served": "/static/calculator.js",
+                "reviewed_sha256": "39162348eb03ad64bb25858027b3385106d17db0c2d914c06bd8d8b7447b2353",
+                "runtime_sha256": "39162348eb03ad64bb25858027b3385106d17db0c2d914c06bd8d8b7447b2353",
+                "served_sha256": "39162348eb03ad64bb25858027b3385106d17db0c2d914c06bd8d8b7447b2353"
+              }
+            ],
+            "widths": {
+              "desktop": true,
+              "narrow": true
+            }
+          }
+        }
+      ],
+      "scripted_provider_calls": 4,
+      "real_provider_model_invocations": 0,
+      "mcp_permission_prompts": null,
+      "in_process_worker_calls": 0,
+      "native_companion_actions": [
+        "approve_commit",
+        "retry_checkpoint"
+      ],
+      "real_human_interventions": null,
+      "queue_transitions": [
+        {
+          "task_id": 3,
+          "workflow_id": null,
+          "outcome": "queued",
+          "at": "2026-11-21T21:22:47Z"
+        },
+        {
+          "task_id": 2,
+          "workflow_id": null,
+          "outcome": "handoff_held",
+          "at": "2026-11-21T21:22:47Z"
+        },
+        {
+          "task_id": 2,
+          "workflow_id": null,
+          "outcome": "handoff_held",
+          "at": "2026-11-21T21:22:49Z"
+        },
+        {
+          "task_id": 2,
+          "workflow_id": null,
+          "outcome": "handoff_held",
+          "at": "2026-11-21T21:22:49Z"
+        },
+        {
+          "task_id": 2,
+          "workflow_id": null,
+          "outcome": "checkpointed",
+          "at": "2026-11-21T21:22:53Z"
+        },
+        {
+          "task_id": 3,
+          "workflow_id": "3-w1",
+          "outcome": "dispatched",
+          "at": "2026-11-21T21:22:53Z"
+        },
+        {
+          "task_id": 3,
+          "workflow_id": "3-w1",
+          "outcome": "succeeded",
+          "at": "2026-11-21T21:22:56Z"
+        },
+        {
+          "task_id": 3,
+          "workflow_id": null,
+          "outcome": "checkpointed",
+          "at": "2026-11-21T21:22:56Z"
+        }
+      ]
+    },
+    {
+      "case": "test_initial_consent_checkpoints_and_hands_off_in_real_processes",
+      "tasks": [
+        {
+          "task_id": 2,
+          "workflow_id": "2-w1",
+          "outcome": "completed",
+          "execution_approvals": 1,
+          "claimed_at": "2026-11-21T21:22:59Z",
+          "ended_at": "2026-11-21T21:23:03Z",
+          "base_sha": "dd89441990f7c37dd103b00d15a349bda8834f08",
+          "carried": [],
+          "checkpoints": [
+            {
+              "sha": "622d64fd787bf81834ec0a57f402c5a15589364e",
+              "label": "reviewed",
+              "paths": [
+                "static/calculator.js",
+                "static/index.html",
+                "static/styles.css"
+              ],
+              "request_id": "2-commit-2",
+              "workflow_id": "2-w1"
+            }
+          ],
+          "provider_phases": [
+            {
+              "role": "writer",
+              "state": "recorded",
+              "readiness": true
+            },
+            {
+              "role": "reviewer",
+              "state": "recorded",
+              "readiness": true
+            }
+          ],
+          "validation_states": {
+            "tests/test_calculator.py": "passed"
+          },
+          "served_proof": {
+            "state": "verified",
+            "files": [
+              {
+                "path": "static/calculator.js",
+                "served": "/static/calculator.js",
+                "reviewed_sha256": "04205db3a26de3c1d9c6de2e5e0d432a7d3a5172b673f191a47880a05b841865",
+                "runtime_sha256": "04205db3a26de3c1d9c6de2e5e0d432a7d3a5172b673f191a47880a05b841865",
+                "served_sha256": "04205db3a26de3c1d9c6de2e5e0d432a7d3a5172b673f191a47880a05b841865"
+              },
+              {
+                "path": "static/index.html",
+                "served": "/static/index.html",
+                "reviewed_sha256": "ce9811ef4ccbf7daebddfbcc602aa7915163c6ae54eb30bb1e3e8134e37b7100",
+                "runtime_sha256": "ce9811ef4ccbf7daebddfbcc602aa7915163c6ae54eb30bb1e3e8134e37b7100",
+                "served_sha256": "ce9811ef4ccbf7daebddfbcc602aa7915163c6ae54eb30bb1e3e8134e37b7100"
+              },
+              {
+                "path": "static/styles.css",
+                "served": "/static/styles.css",
+                "reviewed_sha256": "19d8dfc2f96b69a7f51b30cf40a577637ac4ebee6dffd1133e72b1331dc3ff2e",
+                "runtime_sha256": "19d8dfc2f96b69a7f51b30cf40a577637ac4ebee6dffd1133e72b1331dc3ff2e",
+                "served_sha256": "19d8dfc2f96b69a7f51b30cf40a577637ac4ebee6dffd1133e72b1331dc3ff2e"
+              }
+            ],
+            "widths": {
+              "desktop": true,
+              "narrow": true
+            }
+          }
+        },
+        {
+          "task_id": 3,
+          "workflow_id": "3-w1",
+          "outcome": "completed",
+          "execution_approvals": 1,
+          "claimed_at": "2026-11-21T21:23:03Z",
+          "ended_at": "2026-11-21T21:23:07Z",
+          "base_sha": "622d64fd787bf81834ec0a57f402c5a15589364e",
+          "carried": [
+            {
+              "task_id": 2,
+              "sha": "622d64fd787bf81834ec0a57f402c5a15589364e"
+            }
+          ],
+          "checkpoints": [
+            {
+              "sha": "2d59a56b2314691f76a276879c49a0cc8331fb64",
+              "label": "reviewed",
+              "paths": [
+                "static/calculator.js",
+                "tests/test_calculator.py"
+              ],
+              "request_id": "3-commit-2",
+              "workflow_id": "3-w1"
+            }
+          ],
+          "provider_phases": [
+            {
+              "role": "writer",
+              "state": "recorded",
+              "readiness": true
+            },
+            {
+              "role": "reviewer",
+              "state": "recorded",
+              "readiness": true
+            }
+          ],
+          "validation_states": {
+            "tests/test_calculator.py": "passed"
+          },
+          "served_proof": {
+            "state": "verified",
+            "files": [
+              {
+                "path": "static/calculator.js",
+                "served": "/static/calculator.js",
+                "reviewed_sha256": "39162348eb03ad64bb25858027b3385106d17db0c2d914c06bd8d8b7447b2353",
+                "runtime_sha256": "39162348eb03ad64bb25858027b3385106d17db0c2d914c06bd8d8b7447b2353",
+                "served_sha256": "39162348eb03ad64bb25858027b3385106d17db0c2d914c06bd8d8b7447b2353"
+              }
+            ],
+            "widths": {
+              "desktop": true,
+              "narrow": true
+            }
+          }
+        }
+      ],
+      "scripted_provider_calls": 4,
+      "real_provider_model_invocations": 0,
+      "mcp_permission_prompts": null,
+      "in_process_worker_calls": 0,
+      "native_companion_actions": [],
+      "real_human_interventions": null,
+      "queue_transitions": [
+        {
+          "task_id": 3,
+          "workflow_id": null,
+          "outcome": "queued",
+          "at": "2026-11-21T21:23:01Z"
+        },
+        {
+          "task_id": 2,
+          "workflow_id": null,
+          "outcome": "handoff_held",
+          "at": "2026-11-21T21:23:01Z"
+        },
+        {
+          "task_id": 2,
+          "workflow_id": null,
+          "outcome": "handoff_held",
+          "at": "2026-11-21T21:23:03Z"
+        },
+        {
+          "task_id": 2,
+          "workflow_id": null,
+          "outcome": "checkpointed",
+          "at": "2026-11-21T21:23:03Z"
+        },
+        {
+          "task_id": 3,
+          "workflow_id": "3-w1",
+          "outcome": "dispatched",
+          "at": "2026-11-21T21:23:03Z"
+        },
+        {
+          "task_id": 3,
+          "workflow_id": "3-w1",
+          "outcome": "succeeded",
+          "at": "2026-11-21T21:23:07Z"
+        },
+        {
+          "task_id": 3,
+          "workflow_id": null,
+          "outcome": "checkpointed",
+          "at": "2026-11-21T21:23:07Z"
+        }
+      ]
+    }
+  ],
+  "stale_http_negative": {
+    "state": "failed",
+    "files": [
+      {
+        "path": "static/calculator.js",
+        "served": "/static/calculator.js",
+        "reviewed_sha256": "04205db3a26de3c1d9c6de2e5e0d432a7d3a5172b673f191a47880a05b841865",
+        "runtime_sha256": "04205db3a26de3c1d9c6de2e5e0d432a7d3a5172b673f191a47880a05b841865",
+        "served_sha256": "4d14c618c7a9f848e6cd3be317b03961778aff5a56e8a4e51cb95babbf215099"
+      },
+      {
+        "path": "static/index.html",
+        "served": "/static/index.html",
+        "reviewed_sha256": "ce9811ef4ccbf7daebddfbcc602aa7915163c6ae54eb30bb1e3e8134e37b7100",
+        "runtime_sha256": "ce9811ef4ccbf7daebddfbcc602aa7915163c6ae54eb30bb1e3e8134e37b7100",
+        "served_sha256": "ce9811ef4ccbf7daebddfbcc602aa7915163c6ae54eb30bb1e3e8134e37b7100"
+      },
+      {
+        "path": "static/styles.css",
+        "served": "/static/styles.css",
+        "reviewed_sha256": "19d8dfc2f96b69a7f51b30cf40a577637ac4ebee6dffd1133e72b1331dc3ff2e",
+        "runtime_sha256": "19d8dfc2f96b69a7f51b30cf40a577637ac4ebee6dffd1133e72b1331dc3ff2e",
+        "served_sha256": "19d8dfc2f96b69a7f51b30cf40a577637ac4ebee6dffd1133e72b1331dc3ff2e"
+      }
+    ],
+    "problems": [
+      "/static/calculator.js serves other bytes than the reviewed static/calculator.js"
+    ],
+    "test": "test_stale_http_bytes_hold_checkpoint_and_approved_successor_until_companion_verification"
+  },
+  "local_runtime": {
+    "frozen_id": "4915c89b01052ced",
+    "port": 8766,
+    "loaded_files_matched": 56,
+    "browser_harness_sha256": "3139338b133a81fe51f0f204524d809ce9d6a22b04213ab62cb27b3c29def298",
+    "automatic_dispatch": false,
+    "preferences_unchanged": true,
+    "fresh_desktop_and_narrow": "passed",
+    "existing_user_tab_reload": "permission denied"
+  },
+  "tool_consent": {
+    "installed_client": "0.171.0",
+    "explicit_user_opt_in": true,
+    "tools": [
+      "start_task",
+      "update_task_checkpoint"
+    ],
+    "read_only_annotations": false,
+    "strict_parser": "passed",
+    "fresh_effective_config_reads": "passed across two restarts and revocation",
+    "actual_model_initiated_modal_counts": null
+  },
+  "preservation": {
+    "original_records_checked": 428,
+    "calculator_tasks_2_and_3": "existing ticket, graph and execution-ledger hashes unchanged",
+    "development_task_4": "intentionally updated",
+    "queue_baseline_difference": "previously observed; provenance unknown; not rolled back",
+    "original_task_3_recovery": "unverified: approval retained but no execution ledger/queue entry; old offer records missing mobile-validation suite; no silent requeue or approval replacement"
+  },
+  "remaining_gates": [
+    "real-provider two-task acceptance",
+    "original task3 missing-queue recovery and mobile-validation profile prerequisite without silent approval replacement",
+    "actual Codex model-initiated tool calls and modal counts after reopen, revoke and protected-write control",
+    "exhaustive write-boundary crash matrix",
+    "existing user tab reload",
+    "inherited root public-export audit errors",
+    "final human acceptance and release approval"
+  ],
+  "raw_evidence": ".workflow/evidence/issue-49/",
+  "validation_report": "docs/issue-49-validation.md",
+  "lessons_updated": [
+    "LL-0004",
+    "LL-0005",
+    "LL-0011"
+  ],
+  "lessons_added": [
+    "LL-0012",
+    "LL-0013"
+  ],
+  "additional_suites": {
+    "root-suite-final": {
+      "exit_code": 1,
+      "tests_run": 200,
+      "seconds": 34.693,
+      "source_unchanged": true,
+      "log_sha256": "3a4ba51aad885b7088f8232207194a8daa7d4d7a1b1827851eec873fe71079d4"
+    },
+    "direct-workflow-suite-final": {
+      "exit_code": 0,
+      "tests_run": 375,
+      "seconds": 29.413,
+      "source_unchanged": true,
+      "log_sha256": "bbea39b54c08788ddfb01db1699964497c6704e389d8b36d870e9c8bec5dbe77"
+    },
+    "live-runtime-controls-final": {
+      "exit_code": 0,
+      "tests_run": 3,
+      "seconds": 33.058,
+      "source_unchanged": true,
+      "log_sha256": "32abbc2e3c8676fce886b7ab28ab5a6e12a1248218d527b8f6f744cfd2ab7e52"
+    }
+  },
+  "root_suite_limits": {
+    "errors": 2,
+    "skipped": 2,
+    "attribution": "same inherited public-export audit findings reproduced against accepted base",
+    "skip_prerequisites": [
+      "setuptools unavailable",
+      "optional official MCP client SDK unavailable"
+    ]
+  }
+}

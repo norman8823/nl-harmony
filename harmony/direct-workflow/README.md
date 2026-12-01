@@ -8,7 +8,7 @@ contract and `--help` lists its flags.
 |---|---|
 | `direct_run_recorder.py` | Runs a `claude` or `codex exec --json` call unchanged, keeps a live `running` snapshot, and writes one JSON record per run |
 | `run_observability.py` | Read-only `inspect-run` / `summarize-task` / `compare` over run records; the companion's per-task view and attribution |
-| `task_checkpoint.py` | One compact checkpoint (live context) per task, and a fresh-session bootstrap |
+| `task_checkpoint.py` | One compact checkpoint (live context) per task: minimal `ensure` at task creation/first start, revision-checked locked updates (`--expected-revision`, also with `--no-ticket`), the shared compact continuation view behind `nlh task checkpoint` and MCP, and a fresh-session bootstrap |
 | `task_graph.py` | One fixed-shape workflow graph per task and its next valid action |
 | `statusline.py` | One-line Claude Code `statusLine` renderer; with `--quota-file` (inside `.workflow`) also keeps the official `seven_day` reading for the companion |
 | `quota_telemetry.py` | Weekly allowance remaining from official sources only: Codex app-server rate limits (10080-minute window) and the Claude status-line snapshot |

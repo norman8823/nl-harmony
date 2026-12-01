@@ -39,8 +39,10 @@ printf 'harmony-local-v1\n' > "$install_dir/.harmony-local-install"
 python3 -m venv "$install_dir/venv"
 "$install_dir/venv/bin/python" -m pip install --upgrade "$source_dir"
 if [ -n "$codex_dir" ]; then
+  "$install_dir/venv/bin/nlh" skill install --codex-home "$codex_dir"
   "$install_dir/venv/bin/nlh" codex install --codex-home "$codex_dir"
 else
+  "$install_dir/venv/bin/nlh" skill install
   "$install_dir/venv/bin/nlh" codex install
 fi
 

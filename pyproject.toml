@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "harmony-nlh"
-version = "0.1.0"
+version = "0.1.1rc1"
 description = "Harmony by NL Intelligence: durable task state, review gates, observability and a local board for direct coding-agent work"
 readme = "README.md"
 license = { text = "MIT" }
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = []
 
 [project.scripts]
@@ -25,6 +25,7 @@ harmony = [
   "direct-workflow/*.md",
   "task-board/*.py",
   "task-board/*.md",
+  "task-board/*.js",
   "task-board/static/*",
-  "skills/harmony-setup/SKILL.md",
+  "skills/harmony-setup/*",
 ]

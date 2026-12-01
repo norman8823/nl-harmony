@@ -70,7 +70,7 @@ CHARGE_ENV = "STATUSLINE_CHARGE_FILE"
 QUOTA_ENV = "HARMONY_CLAUDE_QUOTA_FILE"
 MAX_PARSE = 4 << 20  # larger stdin is passed through but not parsed
 COMMAND_TIMEOUT = 30.0
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 
 
 def _num(value: Any) -> float | None:
@@ -155,8 +155,8 @@ def weekly_remaining(data: dict[str, Any]) -> float | None:
     return max(0.0, 100.0 - used)
 
 
-def _usage_of(entry: dict[str, Any]) -> tuple[str, int, int] | None:
-    """(message id, processed input, output) of one main-thread API message."""
+def _usage_of(entry: dict[str, Any]) -> tuple[str, int, int, int, int] | None:
+    """Message ID and the four usage counters of one main-thread API message."""
     if entry.get("type") != "assistant" or entry.get("isSidechain"):
         return None
     message = entry.get("message")
@@ -173,7 +173,7 @@ def _usage_of(entry: dict[str, Any]) -> tuple[str, int, int] | None:
     read = _int(usage.get("cache_read_input_tokens") or 0)
     if created is None or read is None:
         return None
-    return str(msg_id), fresh + created + read, out
+    return str(msg_id), fresh, created, read, out
 
 
 def _cache_path(transcript: Path, cache_dir: Path) -> Path:
@@ -182,7 +182,12 @@ def _cache_path(transcript: Path, cache_dir: Path) -> Path:
 
 
 def session_tokens(transcript_path: Any, cache_dir: Path | None = None) -> tuple[int, int] | None:
-    """Cumulative (input, output) of the session's main thread, or None.
+    """Cumulative (input, output) of the session's main thread, or None."""
+    usage = session_usage(transcript_path, cache_dir)
+    return (sum(usage[:3]), usage[3]) if usage is not None else None
+
+def session_usage(transcript_path: Any, cache_dir: Path | None = None) -> list[int] | None:
+    """Cumulative uncached, cache creation, cached input and output.
 
     A message is written once per content block with the same usage, so
     counts are kept per message id (last write wins) and never summed per
@@ -221,7 +226,7 @@ def session_tokens(transcript_path: Any, cache_dir: Path | None = None) -> tuple
                 continue
             found = _usage_of(entry) if isinstance(entry, dict) else None
             if found:
-                state["messages"][found[0]] = [found[1], found[2]]
+                state["messages"][found[0]] = list(found[1:])
         state["offset"] += end
         try:
             cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -232,8 +237,7 @@ def session_tokens(transcript_path: Any, cache_dir: Path | None = None) -> tuple
             pass  # a cache we cannot write only costs a re-parse next time
     if not state["messages"]:
         return None
-    values = list(state["messages"].values())
-    return sum(v[0] for v in values), sum(v[1] for v in values)
+    return [sum(column) for column in zip(*state["messages"].values())]
 
 
 def metered_charge(data: dict[str, Any], charge_file: str | None) -> float | None:

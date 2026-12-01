@@ -53,7 +53,9 @@ Support for other coding agents, OpenRouter, and locally hosted models is someth
 ### Can I use Harmony with Codex in another repository?
 
 Yes. Install the local Codex connection once and keep Companion running. Codex
-terminals in any repository on the same computer can create or continue a card
+reports a repository on its first prompt. Open **Settings** in Companion and choose
+**Track only** or **Managed** for that repository to opt in. Harmony remembers the
+choice. Newly discovered repositories start **Off**. Connected terminals can create or continue a card
 and update its stage. Follow-up prompts for the same problem reuse that card.
 See the [local setup and first-launch hook review](../README.md#work-from-any-repository).
 
@@ -108,5 +110,25 @@ cloud dashboard or billing service.
 
 For common setup issues, see [Troubleshooting](troubleshooting.md). For the
 optional recorded Claude and Codex workflow, see the [workflow guide](workflow.md).
+
+### Can I start with only Codex?
+
+Yes. Choose **Continue with Codex only** if Claude Code is unavailable. Codex-only users get automatic task tracking, Kanban, and supported observability for recorded Codex runs.
+
+### Can I start with only Claude Code?
+
+Yes. In Settings, select Claude Code alone under **Use this provider** for Claude-only managed workflows. Claude handles implementation, review and corrections in separate sessions, with the same validation and approval gates. Codex alone works the same way; both selected use the configured mixed workflow. For normal CLI work, choose Track only for your repository. See the [Claude-only commands](troubleshooting.md#claude-only-tracking).
+
+### Both tools are installed. What should I do next?
+
+Open Codex in your project and run `$harmony-setup`. **Copy command** in Setup copies that text. The skill checks authentication separately, resolves and shows the planner, implementer, and reviewer models, and asks before model calls. Configured models remain in use unless you approve an override; cheaper substitutions are never automatic.
+
+### What if Setup says a connection or skill needs attention?
+
+Use **Recheck** after following its connection instructions. **Skip** dismisses the wizard; **Setup** reopens it. Paths and diagnostic output are under **Troubleshooting and connection details**. See the [troubleshooting guide](troubleshooting.md) for missing/unauthenticated CLIs, hook/MCP repair, skill upgrades, Companion startup, inconsistent Python environments, and file permission denials. Nothing repairs credentials or security configuration automatically.
+
+### Why did a successful CLI run leave the implementation unfinished?
+
+CLI success means the agent conversation ended normally. A denied Edit tool call can still leave the code unchanged and tests failing. Inspect permission denials and verify actual files, tests, and review results. Absolute Claude file rules require `Edit(//absolute/path/to/file.py)`, with two leading slashes. See [permission troubleshooting](troubleshooting.md#claude-cannot-edit-a-file) before approving a narrowly scoped correction.
 
 [← Back to Harmony](../README.md)

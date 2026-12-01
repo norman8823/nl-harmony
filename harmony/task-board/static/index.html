@@ -15,21 +15,61 @@
     <p class="byline">by NL Intelligence</p>
   </div>
   <div class="global-state">
+    <div class="header-actions">
+      <button type="button" class="ghost small" id="setup-open">Settings</button>
+      <button type="button" class="ghost small" id="tour-open" title="Replay the five-step product tour">Tour</button>
+
+    </div>
+    <p id="mcp-state" class="run-state mcp-state" data-state="unknown" role="status" aria-live="polite"
+       title="Checking the MCP connection to coding agents">
+      <span class="dot" aria-hidden="true"></span><span id="mcp-state-text">MCP checking…</span>
+    </p>
     <p id="run-state" class="run-state" data-state="unknown" title="Harmony-managed runs">
       <span class="dot" aria-hidden="true"></span><span id="run-state-text">Checking…</span>
     </p>
-    <button type="button" class="ghost small" id="setup-open" aria-haspopup="dialog" aria-controls="setup-guide">Setup</button>
-    <label class="toggle" title="Refresh Observability and Details every 3 s"><input type="checkbox" id="obs-live" checked> Live</label>
   </div>
 </header>
+<aside id="project-discovery" class="project-discovery" aria-label="Connect a project to Harmony" aria-live="polite" hidden>
+  <div id="project-discovery-list"></div>
+</aside>
+<p id="project-discovery-result" class="sub" role="status" hidden></p>
+<aside id="tour-offer" class="tour-offer" aria-label="Product tour invitation" hidden>
+  <p>Harmony setup complete! Take a quick look around.</p>
+  <div><button type="button" id="tour-start" class="primary small">Take a 30-second tour</button>
+    <button type="button" id="tour-not-now" class="ghost small">Not now</button></div>
+</aside>
+<p id="tour-notice" class="hint" role="status" hidden></p>
 <nav class="tabs" role="tablist" aria-label="Companion views">
   <button type="button" role="tab" id="tab-observability" aria-controls="panel-observability" aria-selected="true">Observability</button>
   <button type="button" role="tab" id="tab-kanban" aria-controls="panel-kanban" aria-selected="false" tabindex="-1">Tasks</button>
 </nav>
+<div id="updates-home">
+  <p id="updates-status" class="updates-status" role="status" hidden>
+    Updates paused · <button id="updates-retry" class="text-action" type="button">Retry</button>
+  </p>
+</div>
+
+<aside id="completion-popup" class="completion-popup" aria-label="Task completion" hidden>
+  <p id="completion-popup-text" role="status" aria-live="polite"></p>
+  <a id="completion-popup-app" class="completed-app-link" target="_blank" rel="noopener noreferrer" hidden></a>
+  <a id="completion-popup-inspect">Inspect</a>
+  <button id="completion-popup-dismiss" type="button" class="ghost small" aria-label="Dismiss completion notification">×</button>
+</aside>
 
 <section id="panel-observability" class="panel" role="tabpanel" aria-labelledby="tab-observability">
   <p class="sub" id="obs-meta">Loading…</p>
-  <section id="quota" class="quota-cards" aria-label="Weekly allowance remaining"></section>
+  <p class="scope-label" id="quota-scope">Weekly allowance · account-wide, across all tasks</p>
+  <section id="quota" class="quota-cards" aria-labelledby="quota-scope"></section>
+  <p id="latest-completed-task" class="sub" role="status" aria-live="polite">Checking latest completion…</p>
+  <!-- Choosing a task only changes what this page shows; it never starts, moves or edits a task. -->
+  <!-- No active task: an empty state; one: its number as text; several: a list of task numbers. -->
+  <div id="task-picker" class="task-picker" role="group" aria-labelledby="task-picker-label">
+    <label id="task-picker-label" for="task-select">Task shown</label>
+    <select id="task-select" aria-describedby="task-name running-count" hidden></select>
+    <span id="task-single" class="task-single" data-state="unknown" tabindex="-1" aria-describedby="task-name running-count">Checking active tasks…</span>
+    <p id="task-name" class="task-name" hidden></p>
+    <p id="running-count" class="running-count" data-state="unknown" role="status" aria-live="polite">Checking running tasks…</p>
+  </div>
   <div id="overview" class="overview"></div>
 </section>
 
@@ -38,26 +78,80 @@
 <section id="inspect" class="panel inspect" aria-labelledby="inspect-title" hidden>
   <div class="panel-bar">
     <button type="button" class="ghost small" id="inspect-back">← Back</button>
-    <p class="sub" id="inspect-meta"></p>
   </div>
   <h2 id="inspect-title" class="inspect-title" tabindex="-1">Task details</h2>
   <div id="inspect-body" class="obs-tasks"></div>
+  <p class="sub" id="inspect-meta"></p>
 </section>
 
 <section id="panel-kanban" class="panel" role="tabpanel" aria-labelledby="tab-kanban" hidden>
-<!-- Board feedback (say); inside the tab so it never shows elsewhere. -->
-<p id="status" class="status" role="status" aria-live="polite" hidden></p>
-<div class="panel-bar">
-  <p class="sub">Cards show compact token/time totals from completed run records; ▶ marks a running Harmony-managed run.</p>
-  <div class="bar-actions">
-    <button id="show-archived" class="ghost" type="button" aria-pressed="false">Archived</button>
-    <button id="reload" class="ghost" type="button">Reload</button>
-    <button id="new-card" class="primary" type="button" disabled>Add task</button>
+<section id="recent-completions" class="recent-completions" aria-labelledby="recent-completions-title" hidden>
+  <div class="recent-completions-head">
+    <h2 id="recent-completions-title">Recently completed <small>Last 24 hours</small></h2>
+    <button id="recent-completions-toggle" type="button" class="ghost small" aria-expanded="true" aria-controls="recent-completions-list">Collapse</button>
   </div>
+  <ul id="recent-completions-list"></ul>
+</section>
+<div id="tasks-feedback">
+  <p id="board-loading" class="sub" role="status" hidden>Loading…</p>
+  <p id="status" class="status sub" role="status" hidden></p>
 </div>
 
+<p id="board-empty-guidance" class="sub" hidden>Tell Codex or Claude what you want to build or fix. Your tasks and progress will appear here.</p>
+
+<div id="project-filter" class="project-filter" hidden>
+  <div>
+    <label for="task-project">Project</label>
+    <select id="task-project"><option value="">All projects</option></select>
+  </div>
+  <div id="project-run-update" class="project-run-update" aria-live="polite"></div>
+</div>
+
+<!-- The execution queue is separate from To Do: only Queue adds a task, and its order is not authorization. -->
+<section id="exec-queue" class="exec-queue" aria-labelledby="exec-queue-title" hidden>
+  <div class="exec-queue-head">
+    <h2 id="exec-queue-title">Execution queue <span class="count" id="exec-queue-count"></span></h2>
+    <button type="button" class="primary small" id="exec-queue-advance" hidden
+      title="Re-check the queue and start the next approved task if nothing else runs in this checkout">Run next</button>
+    <span class="exec-queue-checkpoint-control">
+      <button type="button" class="ghost small" id="exec-queue-checkpoints"></button>
+      <span id="exec-queue-checkpoints-help" class="control-tooltip" role="tooltip" hidden>Require approval before future automatic Git commits; running work and saved progress are preserved.</span>
+    </span>
+  </div>
+  <p id="exec-queue-state" class="exec-queue-state" data-state="empty" role="status" aria-live="polite"></p>
+  <p id="exec-queue-current" class="exec-queue-current" hidden></p>
+  <div id="exec-queue-paused" class="exec-queue-paused" role="alert" hidden>
+    <p class="exec-queue-reason"></p>
+    <div class="exec-queue-decisions">
+      <button type="button" class="small" id="exec-queue-retry">Retry</button>
+      <button type="button" class="ghost small" id="exec-queue-skip">Skip</button>
+      <button type="button" class="small" id="exec-queue-continue" hidden>Continue</button>
+      <button type="button" class="small" id="exec-queue-stop" hidden>Stop queue</button>
+    </div>
+  </div>
+  <ol id="exec-queue-list" class="exec-queue-list" aria-label="Waiting tasks, in run order"></ol>
+  <section id="exec-queue-parked" class="exec-queue-parked" aria-labelledby="exec-queue-parked-title" hidden>
+    <h3 id="exec-queue-parked-title">Parked tasks · retained outcomes</h3>
+    <ul id="exec-queue-parked-list" class="exec-queue-list" aria-label="Parked tasks awaiting a decision"></ul>
+  </section>
+  <p class="hint" id="exec-queue-note"></p>
+</section>
+
 <main id="lanes" class="lanes" aria-label="Task lanes"></main>
-<button id="archive-done" class="ghost small" type="button" hidden title="Move all completed tasks to Archived; nothing is deleted or renumbered">Archive completed</button>
+<footer class="sub"><time id="board-refreshed"></time></footer>
+<button id="show-archived" class="ghost small" type="button" aria-pressed="false" hidden>Archived (0)</button>
+<section id="tour-demo" class="tour-demo" aria-label="Isolated tour fixtures, not workspace tasks" hidden>
+  <div class="tour-demo-heading"><h2>Example task board</h2><span>Example · not your tasks</span></div>
+  <p class="hint">Example adapted from a completed run. Preview its task stages; these snapshots never change your tasks or execution history.</p>
+  <div id="tour-demo-lanes" class="lanes"></div>
+</section>
+</section>
+
+<section id="tour-example" class="panel tour-example" aria-labelledby="tour-example-title" hidden>
+  <h2 id="tour-example-title">Example report</h2>
+  <p class="hint">Example adapted from a completed run · identifiers, paths and dates are sanitized. Recorded results, evidence, timing and usage stay separate from your task history and metrics.</p>
+  <div id="tour-example-overview" class="overview"></div>
+  <div id="tour-example-report" hidden></div>
 </section>
 
 <template id="card-template">
@@ -67,45 +161,30 @@
       <span class="flags"></span>
     </div>
     <h3 class="title"></h3>
+    <p class="description" hidden></p>
     <dl class="fields">
-      <dt>Next action</dt><dd class="next-action"></dd>
+      <dt class="next-action-label">Next action</dt><dd class="next-action"></dd>
       <dt hidden>Owner</dt><dd class="owner" hidden></dd>
-      <dt>Blocker / approval gate</dt><dd class="gate"></dd>
+      <dt class="gate-label">Blocker / approval gate</dt><dd class="gate"></dd>
     </dl>
+    <p class="cancellation" hidden></p>
     <p class="run-metrics" hidden></p>
     <div class="links"></div>
     <div class="defects"></div>
-    <div class="card-actions">
-      <label class="move">Move
-        <select class="move-select" aria-label="Move this card to another stage"></select>
-      </label>
-      <a class="button-link small inspect">Inspect</a>
-      <button class="ghost small lifecycle" type="button">Mark Done</button>
-      <button class="ghost small archive" type="button" hidden>Archive</button>
-      <button class="ghost small edit" type="button">Edit</button>
+    <div class="card-footer">
+      <button class="card-action start" type="button" hidden
+        title="Start this task's configured workflow; an unauthorized task first asks for execution approval">Start</button>
+      <button class="card-action queue" type="button" hidden
+        title="Run this task after the current workflow, one at a time; it runs only with its own execution approval">Queue</button>
+      <a class="card-action inspect">Inspect</a>
+      <button class="card-action review-approval" type="button" hidden>Review</button>
+      <button class="card-action to-todo" type="button" hidden>Move to To Do</button>
+      <button class="card-action cancel" type="button" hidden>Cancel</button>
+      <button class="card-action reopen" type="button" hidden>Reopen</button>
+      <button class="card-action archive" type="button" hidden>Archive</button>
     </div>
   </article>
 </template>
-
-<dialog id="setup-guide" aria-labelledby="setup-title" aria-describedby="setup-intro">
-  <div class="setup-content">
-    <p class="setup-eyebrow">GET STARTED</p>
-    <h2 id="setup-title">Welcome to Harmony 🤝</h2>
-    <p id="setup-intro">Codex is your first connection. Let it help you set up the full Claude Code + Codex workflow.</p>
-    <h3>1. Check your tools</h3>
-    <p id="setup-note" class="hint" role="status" aria-live="polite">Checking your local installation…</p>
-    <ul id="setup-checks" class="setup-checks" aria-label="Setup prerequisites"></ul>
-    <h3>2. Finish setup in Codex</h3>
-    <p>Open a fresh Codex session in your project and run the bundled skill:</p>
-    <code id="setup-command">$harmony-setup</code>
-    <p class="hint">Codex will guide Claude Code sign-in, configuration, and an optional test task. No agents are launched by this screen.</p>
-    <div class="dialog-actions">
-      <button type="button" class="ghost" id="setup-refresh">Recheck</button>
-      <button type="button" class="ghost" id="setup-close">Skip for now</button>
-      <button type="button" class="primary" id="setup-copy">Copy command</button>
-    </div>
-  </div>
-</dialog>
 
 <dialog id="editor">
   <form id="editor-form" method="dialog">
@@ -120,6 +199,7 @@
     <label>Stage
       <select name="stage" id="f-stage"></select>
     </label>
+    <p class="hint">Saving a stage or status here never starts work; only Start on a To Do card does.</p>
     <label hidden>Owner <input name="owner" id="f-owner" maxlength="200" autocomplete="off" placeholder="unknown"></label>
     <label>Next action <textarea name="next_action" id="f-next" rows="3" maxlength="2000" placeholder="unknown"></textarea></label>
     <label>Blocker / approval gate <textarea name="gate" id="f-gate" rows="3" maxlength="2000" placeholder="unknown"></textarea></label>
@@ -136,6 +216,90 @@
   </form>
 </dialog>
 
+<dialog id="setup-wizard" aria-labelledby="setup-title">
+  <section class="setup-content">
+    <button type="button" class="ghost setup-dismiss" id="setup-dismiss" aria-label="Close Settings">×</button>
+    <p class="setup-brand"><span aria-hidden="true">🤝</span> Harmony</p>
+    <h2 id="setup-title">Settings</h2>
+    <section aria-labelledby="codex-tool-consent-title">
+      <h3 id="codex-tool-consent-title">Codex local tool consent</h3>
+      <div id="codex-tool-consent" aria-live="polite">Open Settings to inspect the local connection.</div>
+    </section>
+    <section aria-labelledby="settings-projects-title" class="settings-projects">
+      <h3 id="settings-projects-title" class="settings-section-title">Projects</h3>
+      <p class="hint" id="setup-intro">Projects are organized automatically by repository.</p>
+      <div id="settings-projects" aria-live="polite">Checking repositories…</div>
+      <details id="settings-removed-projects" hidden>
+        <summary>Removed projects</summary>
+        <div id="settings-removed-projects-list"></div>
+      </details>
+      <p id="settings-project-result" class="hint" role="status"></p>
+    </section>
+    <section id="managed-project-guide" class="managed-project-guide" aria-labelledby="managed-guide-title" hidden>
+      <h3 id="managed-guide-title">Try your first managed workflow</h3>
+      <p class="hint">Start with one small change. Harmony implements it, checks it, and runs an independent review for you to accept.</p>
+      <ol id="managed-guide-steps"></ol>
+      <button type="button" class="primary" id="managed-guide-tasks">Create your first task</button>
+      <button type="button" class="ghost" id="managed-guide-dismiss">Dismiss</button>
+      <div id="managed-guide-cli" hidden>
+        <p class="hint" id="managed-guide-cli-location"></p>
+        <pre id="managed-guide-prompt"></pre>
+        <button type="button" class="ghost small" id="managed-guide-copy">Copy prompt for Codex</button>
+        <p class="hint" id="managed-guide-copy-result" role="status"></p>
+      </div>
+    </section>
+    <h3 class="settings-section-title">Providers</h3>
+    <ul id="setup-checks" class="setup-checks" aria-live="polite"><li>Checking prerequisites…</li></ul>
+    <p class="hint" id="setup-provider-mode" role="status" hidden></p>
+    <p id="setup-result" class="hint" role="status"></p>
+    <button type="button" class="ghost" id="setup-codex-only" hidden>Continue with Codex only</button>
+    <button type="button" class="ghost" id="setup-claude-only" hidden>Continue with Claude only</button>
+    <p class="hint" id="setup-claude-next" hidden>Choose <strong>Track only</strong> for your repository above, then use Claude Code normally. <a href="/help/troubleshooting#claude-only-tracking" target="_blank" rel="noopener">See the Claude-only commands</a>.</p>
+    <p class="setup-help"><a id="setup-help" href="/help/troubleshooting#guided-setup-and-local-diagnostics" target="_blank" rel="noopener">Need help? Troubleshooting</a></p>
+    <details id="setup-troubleshooting">
+      <summary>Diagnostics</summary>
+    <div id="setup-next" hidden>
+      <div class="setup-command"><code>$harmony-setup</code> <button type="button" class="ghost small" id="setup-copy">Copy</button></div>
+      <p class="hint">Run this inside Codex in your project. It checks sign-in and shows the models before asking to run them.</p>
+    </div>
+      <ul id="setup-diagnostics" class="hint"></ul>
+      <p class="hint">For the full local report, run <code>nlh doctor --json</code> from this installation.</p>
+      <div class="setup-recheck-row">
+        <button type="button" class="ghost small" id="setup-recheck" aria-describedby="setup-recheck-help">Recheck</button>
+        <span class="hint" id="setup-recheck-help">Checks installed Claude/Codex CLIs and their Harmony integration.</span>
+      </div>
+    </details>
+    <div class="dialog-actions">
+      <button type="button" class="primary" id="setup-tour-start" hidden>Take a 30-second tour</button>
+      <button type="button" class="primary" id="setup-close">Close</button>
+    </div>
+  </section>
+</dialog>
+
+<dialog id="product-tour" aria-labelledby="tour-title" aria-describedby="tour-copy">
+  <div class="tour-topline"><span class="tour-brand">Tour · Example data</span><div><span id="tour-count" class="hint">1 of 5</span><button type="button" id="tour-close" aria-label="Close tour" title="Close tour">×</button></div></div>
+  <h2 id="tour-title" tabindex="-1" aria-live="polite" aria-atomic="true">Better Together</h2>
+  <p id="tour-copy"></p>
+  <p id="tour-loading" class="hint" role="status" hidden>Loading…</p>
+  <section id="tour-demo-controls" class="tour-stage-controls" hidden aria-label="Preview example task stages">
+    <div class="tour-stage-buttons"><button type="button" aria-pressed="false">To Do</button><button type="button" aria-pressed="false">In Progress</button><button type="button" aria-pressed="false">Blocked</button><button type="button" aria-pressed="true">Done</button></div>
+    <p id="tour-demo-summary" aria-live="polite"></p>
+  </section>
+  <figure class="tour-figure">
+    <div class="tour-visual">
+      <div id="tour-workflow" hidden>
+        <img id="tour-workflow-image" src="/tour-workflow.png" width="1672" height="940" alt="Harmony: multiple models, single workflow. Codex plans and independently reviews; Claude Code implements and corrects; a human approves. A corrections loop returns review findings to implementation. Harmony coordinates persistent context, task orchestration, observability, and traceability.">
+      </div>
+    </div>
+    <figcaption id="tour-caption"><a id="tour-workflow-open" class="workflow-original" href="/tour-workflow.png" target="_blank" rel="noopener">Open original workflow image</a></figcaption>
+  </figure>
+  <div id="tour-controls" class="tour-controls">
+    <ol id="tour-progress" aria-label="Tour progress"><li></li><li></li><li></li><li></li><li></li></ol>
+    <div><button type="button" id="tour-back" class="ghost">Back</button>
+      <button type="button" id="tour-next" class="primary">Next</button>
+      <button type="button" id="tour-finish" class="primary" hidden>Finish</button></div>
+  </div>
+</dialog>
 </div>
 
 <script src="/app.js"></script>

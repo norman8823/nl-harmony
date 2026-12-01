@@ -625,7 +625,7 @@ class ResumeAndCheckpointTests(Base):
 
     def test_checkpoint_carries_compact_reference_only(self):
         self.through_implement()
-        cp = tc.update(self.cstore, "7", {"phase": "review"}, no_ticket=False, reset=False)
+        cp = tc.update(self.cstore, "7", {"phase": "review"}, no_ticket=False, reset=False, expected_revision=0)
         ref = cp["graph"]
         self.assertEqual(set(ref), {"path", "revision", "updated_at", "last_completed", "running", "ready",
                                     "blocked", "failed", "next_action", "shape_version", "review_handoff"})
@@ -635,7 +635,8 @@ class ResumeAndCheckpointTests(Base):
 
     def test_bootstrap_reads_graph_live_and_reports_drift(self):
         self.through_implement()
-        tc.update(self.cstore, "7", {"phase": "review", "next_action": "stale"}, no_ticket=False, reset=False)
+        tc.update(self.cstore, "7", {"phase": "review", "next_action": "stale"}, no_ticket=False, reset=False,
+                  expected_revision=0)
         self.run_node("review-1", "r1", outcome="pass", evidence=["review-1.md"])
         b = tc.bootstrap(self.cstore, "7")
         self.assertEqual(b["graph"]["ready"], ["release"])
@@ -651,12 +652,12 @@ class ResumeAndCheckpointTests(Base):
     def test_rewrite_refreshes_graph_ref_and_clears_stale(self):
         self.through_implement()
         tc.update(self.cstore, "7", {"phase": "review", "evidence_refs": ["review-1.md"]},
-                  no_ticket=False, reset=False)
+                  no_ticket=False, reset=False, expected_revision=0)
         self.run_node("review-1", "r1", outcome="pass", evidence=["review-1.md"])
         self.assertTrue(tc.bootstrap(self.cstore, "7")["context_stale"])
         err = io.StringIO()
         with contextlib.redirect_stderr(err):  # the ref is held by the graph node, so no provenance warning
-            cp = tc.update(self.cstore, "7", {"phase": "release"}, no_ticket=False, reset=True)
+            cp = tc.update(self.cstore, "7", {"phase": "release"}, no_ticket=False, reset=True, expected_revision=1)
         self.assertEqual(err.getvalue(), "")
         self.assertEqual(cp["graph"]["ready"], ["release"])
         b = tc.bootstrap(self.cstore, "7")
@@ -664,7 +665,7 @@ class ResumeAndCheckpointTests(Base):
         self.assertNotIn("STALE", tc.render_bootstrap(b))
 
     def test_no_graph_leaves_checkpoint_unchanged(self):
-        cp = tc.update(self.cstore, "7", {"phase": "x"}, no_ticket=False, reset=False)
+        cp = tc.update(self.cstore, "7", {"phase": "x"}, no_ticket=False, reset=False, expected_revision=0)
         self.assertNotIn("graph", cp)
         b = tc.bootstrap(self.cstore, "7")
         self.assertIsNone(b["graph"])

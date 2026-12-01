@@ -9,6 +9,7 @@ ephemeral loopback port; no live ticket or run record is read.
 
 from __future__ import annotations
 
+import html
 import http.client
 import json
 import os
@@ -20,6 +21,7 @@ import threading
 import unittest
 import unittest.mock
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
@@ -63,7 +65,7 @@ class FakeQuota:
 
 class BoardFixture(unittest.TestCase):
     def setUp(self) -> None:
-        self.tmp = Path(tempfile.mkdtemp(prefix="task-board-obs-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="task-board-obs-")).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.repo = self.tmp / "repo"
         self.workflow = self.repo / ".workflow"
@@ -105,7 +107,279 @@ class BoardFixture(unittest.TestCase):
         return {card["id"]: card for card in json.loads(data)["cards"]}
 
 
+class DirectClaudeTracking(BoardFixture):
+    def test_user_hook_tracks_work_from_another_project(self):
+        from harmony import claude_tracking, codex_bridge, task_queue
+
+        settings_path = self.tmp / "claude-home" / "settings.json"
+        settings_path.parent.mkdir()
+        existing_hook = {"hooks": [{"type": "command", "command": "echo retained"}]}
+        settings_path.write_text(json.dumps({"hooks": {"Stop": [existing_hook]}, "permissions": {"allow": []}}))
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(settings_path.parent)}):
+            claude_tracking.install()
+            self.assertTrue(claude_tracking.is_installed())
+        settings = json.loads(settings_path.read_text())
+        self.assertEqual(settings["hooks"]["Stop"][0], existing_hook)
+        self.assertEqual(settings["permissions"], {"allow": []})
+        before = settings_path.read_bytes()
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(settings_path.parent)}):
+            claude_tracking.install()
+        self.assertEqual(settings_path.read_bytes(), before)
+
+        transcript = self.tmp / "session.jsonl"
+        session = "12345678-1234-1234-1234-123456789abc"
+        project = {"root": self.repo.resolve(), "workflow_dir": self.workflow.resolve(), "config": None}
+        env = {key: value for key, value in os.environ.items() if key not in ("HARMONY_TASK_ID", "HARMONY_RECORDING_RUN")}
+        env["TMPDIR"] = str(self.tmp)
+        env["CLAUDE_CONFIG_DIR"] = str(settings_path.parent)
+        work_project = self.tmp / "another-project"
+        cwd = work_project / "src"
+        cwd.mkdir(parents=True)
+        (work_project / ".git").mkdir()
+
+        def emit(event, prompt="private prompt", **extra_env):
+            hook = settings["hooks"][event][-1]["hooks"][0]["command"]
+            payload = {"hook_event_name": event, "session_id": session, "cwd": str(cwd),
+                       "transcript_path": str(transcript), "prompt": prompt}
+            reply = subprocess.run(hook, shell=True, input=json.dumps(payload), text=True,
+                                   env={**env, **extra_env}, check=True, timeout=10, capture_output=True)
+            return json.loads(reply.stdout) if reply.stdout else {}
+
+        def message(message_id, input_tokens, output_tokens):
+            return {"type": "assistant", "message": {"id": message_id, "usage": {
+                "input_tokens": input_tokens, "cache_creation_input_tokens": 2,
+                "cache_read_input_tokens": 10, "output_tokens": output_tokens},
+                "content": "private response"}}
+
+        with mock.patch.object(codex_bridge, "registry_dir",
+                               return_value=self.tmp / f"harmony-{os.getuid()}" / "companions"):
+            self.assertIn("Harmony not connected", emit("SessionStart")["systemMessage"])
+            with codex_bridge.advertise(self.httpd, project):
+                self.assertIn("Harmony is Off", emit("SessionStart")["systemMessage"])
+                emit("UserPromptSubmit")
+                self.assertEqual(len(self.cards()), 4)
+                from harmony import project_settings
+                project_settings.update(self.httpd.board, str(work_project.resolve()), mode="track", paused=False,
+                                        expected_revision=project_settings.load(self.httpd.board)["revision"])
+                revision = task_queue.QueueStore(self.workflow).load()["revision"]
+                task_queue.set_provider_enabled(self.httpd.board, provider="codex", enabled=False,
+                                                expected_revision=revision)
+                self.assertEqual(emit("SessionStart"), {"systemMessage": "Harmony connected"})
+                self.assertEqual(emit("SessionStart", HARMONY_RECORDING_RUN="1"), {})
+                emit("UserPromptSubmit", HARMONY_RECORDING_RUN="1")
+                self.assertEqual(len(self.cards()), 4)
+                transcript.write_text(json.dumps(message("previous", 40, 80)) + "\n")
+                reply = emit("UserPromptSubmit")
+                self.assertIn("Session tracking does not create task cards", reply["systemMessage"])
+                self.assertEqual(len(self.cards()), 4)
+                emit("UserPromptSubmit", "Harmony new task: First real problem")
+                task_id = max(self.cards())
+                self.assertEqual(self.cards()[task_id]["board"]["stage"], "In Progress")
+                with transcript.open("a") as out:
+                    for entry in (message("new", 3, 5), message("new", 3, 6)):
+                        out.write(json.dumps(entry) + "\n")
+                emit("Stop")
+                emit("UserPromptSubmit")
+                emit("Stop")
+                reply = emit("UserPromptSubmit", "Harmony task #2: Work on the second task")
+                self.assertIn("task #2", reply["systemMessage"])
+                with transcript.open("a") as out:
+                    out.write(json.dumps(message("task2", 11, 13)) + "\n")
+                emit("Stop")
+                reply = emit("UserPromptSubmit", "Harmony new task: A new problem\nDo the work.")
+                new_task = max(self.cards())
+                self.assertIn(f"task #{new_task}", reply["systemMessage"])
+                self.assertEqual(self.cards()[new_task]["title"], "A new problem")
+                with transcript.open("a") as out:
+                    out.write(json.dumps(message("new-task", 31, 32)) + "\n")
+                emit("Stop")
+                reply = emit("UserPromptSubmit", f"Harmony task #{task_id}: Continue the first task")
+                self.assertIn(f"task #{task_id}", reply["systemMessage"])
+                with transcript.open("a") as out:
+                    out.write(json.dumps(message("first-again", 2, 4)) + "\n")
+                emit("Stop")
+                emit("SessionEnd")
+                revision = self.cards()[task_id]['board']['revision']
+                status, _ = self.request('POST', f'/api/tasks/{task_id}/cancel', {
+                    'expected_revision': revision, 'request_id': 'cancel-tracked-session'})
+                self.assertEqual(status, 200)
+                saved = (self.runs / f'claude-interactive-{session}.json').read_bytes()
+                self.assertIn('cancelled task stays cancelled', emit('UserPromptSubmit')['systemMessage'])
+                emit('Stop')
+                self.assertEqual((self.runs / f'claude-interactive-{session}.json').read_bytes(), saved)
+
+        self.assertEqual(len(self.cards()), 6)
+        self.assertEqual(self.cards()[task_id]['status'], 'CANCELLED')
+        status, data = self.request("GET", f"/api/observability/{task_id}")
+        self.assertEqual(status, 200)
+        summary = json.loads(data)["task"]["summary"]
+        self.assertEqual(summary["run_count"], 1)
+        self.assertEqual(summary["runs"][0]["tokens"],
+                         {"uncached_input": 5, "cache_creation_input": 4, "cached_input": 20, "output": 10})
+        for other_task, expected_input in ((2, 11), (new_task, 31)):
+            status, data = self.request("GET", f"/api/observability/{other_task}")
+            self.assertEqual(status, 200)
+            runs = json.loads(data)["task"]["summary"]["runs"]
+            direct = next(row for row in runs if row["role"] == "direct")
+            self.assertEqual(direct["tokens"]["uncached_input"], expected_input)
+        record = self.runs / f"claude-interactive-{session}.json"
+        record_text = record.read_text()
+        self.assertNotIn("private prompt", record_text)
+        self.assertNotIn("private response", record_text)
+        self.assertEqual(json.loads(record_text)["origin_project"], str(work_project.resolve()))
+        self.assertIn(str(work_project.resolve()), self.cards()[task_id]["details"])
+        self.assertFalse((work_project / ".claude").exists())
+
+
 class CompletedCardLine(BoardFixture):
+    def test_inspect_endpoint_is_read_only_and_missing_evidence_is_explicit(self):
+        before = {p: p.read_bytes() for directory in (self.workflow, self.runs)
+                  for p in directory.rglob("*") if p.is_file()}
+        status, data = self.request("GET", "/api/inspect/1")
+        self.assertEqual(status, 200)
+        report = json.loads(data)["report"]
+        self.assertEqual(len(report["runs"]), 2)
+        self.assertFalse(report["checks"])
+        self.assertTrue(any("test" in gap for gap in report["gaps"]))
+        self.assertEqual(before, {p: p.read_bytes() for directory in (self.workflow, self.runs)
+                                  for p in directory.rglob("*") if p.is_file()})
+        self.assertEqual(self.request("GET", "/api/inspect/../1")[0], 400)
+
+    def test_tour_preferences_persist_separately_and_cannot_modify_setup_or_tasks(self):
+        from harmony import onboarding
+        original = {"dismissed": True, "workflow": {"state": "verified", "task_id": "66", "evidence": ["unchanged"]}}
+        onboarding.save_state(self.workflow, original)
+        before = {p: p.read_bytes() for directory in (self.workflow / "tickets", self.runs)
+                  for p in directory.rglob("*") if p.is_file()}
+        self.assertEqual(json.loads(self.request("GET", "/api/tour")[1])["status"], "not_started")
+        self.assertEqual(self.request("POST", "/api/tour", {"status": "skipped"})[0], 200)
+        self.assertEqual(json.loads(self.request("GET", "/api/tour")[1])["status"], "skipped")
+        self.assertEqual(self.request("POST", "/api/tour", {"status": "completed"})[0], 200)
+        self.request("POST", "/api/tour", {"status": "skipped"})
+        self.assertEqual(json.loads(self.request("GET", "/api/tour")[1])["status"], "completed")
+        # A fresh server object has no preference cache: this survives process restart.
+        restarted = object.__new__(server.BoardServer)
+        restarted.board = type("Board", (), {"workflow": self.workflow})()
+        self.assertEqual(restarted.tour_state()["status"], "completed")
+        state = onboarding.read_state(self.workflow)
+        self.assertEqual({k:v for k,v in state.items() if k != "tour"}, original)
+        self.assertEqual(before, {p:p.read_bytes() for directory in (self.workflow / "tickets", self.runs)
+                                  for p in directory.rglob("*") if p.is_file()})
+        for payload in ({"status": "verified"}, {"status": "completed", "workflow": {"state": "verified"}}, {"task_id": 66}):
+            self.assertEqual(self.request("POST", "/api/tour", payload)[0], 400)
+
+    def test_retired_tour_screenshots_and_traversal_are_not_served(self):
+        for name in ("observability", "tasks", "inspect"):
+            for suffix in ("", "-narrow"):
+                self.assertEqual(self.request("GET", f"/tour-{name}{suffix}.png")[0], 404)
+        self.assertEqual(self.request("GET", "/tour-../onboarding.json")[0], 404)
+
+    def test_original_tour_workflow_asset_is_unchanged_and_explicit(self):
+        import hashlib
+        status, data = self.request("GET", "/tour-workflow.png")
+        self.assertEqual(status, 200)
+        self.assertEqual(hashlib.sha256(data).hexdigest(),
+                         "f57640199165f8b32cea7f742c95ad0dab01eb34923c1d242619d0fbb01f081b")
+        self.assertEqual(self.request("GET", "/docs/images/workflow.png")[0], 404)
+
+    def test_setup_state_is_separate_from_tickets_and_reports_readiness(self):
+        before = sorted(path.name for path in (self.workflow / "tickets").glob("*.json"))
+        status, data = self.request("GET", "/api/setup")
+        self.assertEqual(status, 200)
+        setup = json.loads(data)
+        self.assertFalse(setup["dismissed"])
+        self.assertEqual({"codex", "claude", "codex_connection", "harmony_setup_skill"},
+                         {item["id"] for item in setup["checks"]})
+        status, data = self.request("POST", "/api/setup", {"dismissed": True})
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(data)["dismissed"])
+        self.assertEqual(before, sorted(path.name for path in (self.workflow / "tickets").glob("*.json")))
+        self.assertEqual(json.loads((self.workflow / "onboarding.json").read_text()), {"dismissed": True})
+
+    def test_setup_state_rejects_unexpected_fields(self):
+        self.assertEqual(self.request("POST", "/api/setup", {"dismissed": True, "task_id": 9})[0], 400)
+
+    def test_setup_dismissal_merges_and_failed_save_is_reported_without_changes(self):
+        from harmony import onboarding
+        original = {"dismissed": False, "tour": {"version": 1, "status": "skipped"},
+                    "workflow": {"state": "in_progress", "task_id": "1"}, "other": [1]}
+        onboarding.save_state(self.workflow, original)
+        self.assertEqual(self.request("POST", "/api/setup", {"dismissed": True})[0], 200)
+        self.assertEqual(onboarding.read_state(self.workflow), {**original, "dismissed": True})
+        # A fresh read (as after a page refresh or restart) still reports the dismissal.
+        self.assertTrue(json.loads(self.request("GET", "/api/setup")[1])["dismissed"])
+        before = (self.workflow / "onboarding.json").read_bytes()
+        with mock.patch.object(onboarding, "save_state", side_effect=PermissionError(13, "Permission denied")):
+            status, data = self.request("POST", "/api/setup", {"dismissed": True})
+        self.assertEqual(status, 500)
+        self.assertIn("could not save setup state", json.loads(data)["error"])
+        self.assertEqual(before, (self.workflow / "onboarding.json").read_bytes())
+
+
+class SetupHelpPage(BoardFixture):
+    def headers(self, method: str, path: str):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request(method, path, headers={"Host": f"127.0.0.1:{self.port}", "Connection": "close"})
+        response = conn.getresponse()
+        data = response.read()
+        conn.close()
+        return response, data
+
+    def test_setup_help_link_serves_canonical_guide_with_working_anchors(self):
+        import re
+        response, data = self.headers("GET", "/help/troubleshooting?from=setup")
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.getheader("Content-Type"), "text/html; charset=utf-8")
+        self.assertIn("script-src 'self'", response.getheader("Content-Security-Policy"))
+        self.assertEqual(response.getheader("X-Content-Type-Options"), "nosniff")
+        page = data.decode()
+        self.assertNotIn("<script", page)
+        ids = set(re.findall(r' id="([^"]+)"', page))
+        # The Setup link's fragment, and every in-document link, resolve on this page.
+        index = (Path(server.__file__).parent / "static" / "index.html").read_text()
+        fragment = re.search(r'id="setup-help" href="/help/troubleshooting#([^"]+)"', index).group(1)
+        self.assertIn(fragment, ids)
+        self.assertTrue({"the-terminal-says-nlh-command-not-found", "claude-cannot-edit-a-file"} <= ids)
+        for target in re.findall(r'href="#([^"]+)"', page):
+            self.assertIn(target, ids)
+        # Q&A content comes from the canonical document, not a copy.
+        source = (Path(server.__file__).parents[2] / "docs" / "troubleshooting.md").read_text()
+        for heading in re.findall(r"(?m)^## (.+)$", source):
+            self.assertIn(html.escape(heading, quote=False), page)
+        self.assertIn("&#x27;Edit(//private/tmp/demo/arithmetic.py)&#x27;", page)
+        # External links leave safely; other repository documents are named, not served.
+        for anchor in re.findall(r"<a [^>]*>", page):
+            href = re.search(r'href="([^"]+)"', anchor).group(1)
+            self.assertTrue(href == "/" or href.startswith(("#", "https://")), href)
+            if href.startswith("https://"):
+                self.assertIn('rel="noopener noreferrer"', anchor)
+        self.assertIn("<code>docs/faq.md</code> in the Harmony folder", page)
+        self.assertIn("<code>README.md</code> in the Harmony folder", page)
+        head, body = self.headers("HEAD", "/help/troubleshooting")
+        self.assertEqual((head.status, body), (200, b""))
+
+    def test_help_route_is_not_a_file_route(self):
+        for path in ("/help/troubleshooting.md", "/help/../onboarding.json", "/help/%2e%2e/onboarding.json",
+                     "/docs/troubleshooting.md", "/help/faq", "/help/troubleshooting/"):
+            self.assertEqual(self.request("GET", path)[0], 404, path)
+
+    def test_missing_guide_is_a_controlled_error(self):
+        with mock.patch.object(server, "HELP_SOURCES", (self.tmp / "absent.md",)):
+            status, data = self.request("GET", "/help/troubleshooting")
+        self.assertEqual(status, 404)
+        self.assertIn("docs/troubleshooting.md", json.loads(data)["error"])
+
+    def test_renderer_escapes_markup_and_drops_unsafe_links(self):
+        page = server.render_help("# T <b>\n\n<script>alert(1)</script> [x](javascript:alert(1)) "
+                                  "[y](https://e.test/?a=1&b=\"2) `<i>`\n\n| a | <img> |\n| --- | --- |\n| 1 | 2 |\n")
+        self.assertNotIn("<script>", page)
+        self.assertNotIn("<b>", page)
+        self.assertNotIn("<img>", page)
+        self.assertNotIn('href="javascript', page)
+        self.assertIn("&lt;script&gt;", page)
+        self.assertIn("<code>&lt;i&gt;</code>", page)
+        self.assertIn('href="https://e.test/?a=1&amp;b=&quot;2"', page)
+
     def test_done_task_gets_the_shared_summary_line(self):
         card = self.cards()[1]["observability"]
         expected = run_observability.card_metrics(run_observability.summarize_task_dir(self.runs, "1"))
@@ -367,6 +641,26 @@ class QuotaLifecycle(unittest.TestCase):
 
 
 class BoardBasics(BoardFixture):
+    def test_assigning_an_unassigned_card_updates_project_without_invalidating_approval_binding(self):
+        path = "/api/tasks/3/project"
+        before = self.httpd.board.read_ticket(3)
+        card = json.loads(self.request("GET", "/api/board/3")[1])["card"]
+        project = str(self.repo.resolve())
+        self.assertIsNone(card["project_path"])
+        self.assertIn(project, card["project_options"])
+        revision = card["board"]["revision"]
+        binding = server.store.current_binding(before, revision, None)
+        status, _ = self.request("PATCH", path, {"expected_revision": revision, "project_path": project})
+        self.assertEqual(status, 200)
+        after = self.httpd.board.read_ticket(3)
+        self.assertTrue(server.store.binding_holds(binding, after, revision + 1, None, action="commit"))
+        self.assertEqual(self.cards()[3]["project_path"], project)
+        status, _ = self.request("PATCH", path, {"expected_revision": revision, "project_path": None})
+        self.assertEqual(status, 409)
+        status, _ = self.request("PATCH", path, {"expected_revision": revision + 1, "project_path": None})
+        self.assertEqual(status, 200)
+        self.assertIsNone(self.cards()[3]["project_path"])
+
     def test_edit_moves_a_card_and_refuses_protected_fields(self):
         status, data = self.request("PATCH", "/api/tasks/2", {"stage": "Blocked", "expected_revision": 0})
         self.assertEqual(status, 200)
@@ -385,6 +679,8 @@ class BoardBasics(BoardFixture):
         status, data = self.request("POST", "/api/tasks", {"title": "A new card"})
         self.assertEqual(status, 201)
         self.assertEqual(json.loads(data)["created_by"], "canonical")
+        scoped = json.loads(self.request("GET", "/api/board/5")[1])
+        self.assertEqual(scoped["card"]["project_path"], str(self.repo.resolve()))
         self.assertEqual(sorted(p.name for p in (self.workflow / "tickets").glob("*.json")),
                          ["1.json", "2.json", "3.json", "4.json", "5.json"])
 
@@ -398,11 +694,15 @@ class BoardBasics(BoardFixture):
         self.assertEqual((board["intake_available"], board["create_mode"]), (True, "intake"))
 
     def test_page_enables_add_task_once_the_board_loads(self):
+        # The board delegates new work to connected agents; intake remains inert.
         page = self.request("GET", "/")[1]
-        self.assertIn(b'id="new-card" class="primary" type="button" disabled>Add task</button>', page)
-        script = self.request("GET", "/app.js")[1]
-        self.assertIn(b"add.disabled = false;", script)
-        self.assertNotIn(b"intake unavailable", script)
+        self.assertNotIn(b'id="new-card"', page)
+        self.assertIn(b"Tell Codex or Claude", page)
+        status, raw = self.request("POST", "/api/tasks", {"title": "Stated intake", "details": "Scope"})
+        self.assertEqual(status, 201, raw)
+        created = json.loads(raw)
+        self.assertEqual(created["card"]["status"], "BACKLOG")
+        self.assertFalse(created["card"]["authorization_granted"])
 
     def test_foreign_host_is_refused(self):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
@@ -448,3 +748,61 @@ class BlockerShapes(BoardFixture):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SharedBoardHistory(BoardFixture):
+    def test_shared_reads_preserve_metrics_and_each_poll_sees_changed_records(self):
+        import functools
+        reads=[]
+        @functools.cache
+        def reader(path):
+            reads.append(path)
+            return json.loads(path.read_text())
+        board=server.store.Board(self.workflow,self.repo)
+        cards=[board.card(task_id) for task_id in (1,2,3,4)]
+        expected=[server.completed_card_metrics(card,self.runs) for card in cards]
+        shared=[server.completed_card_metrics(card,self.runs,record_reader=reader) for card in cards]
+        self.assertEqual(shared,expected)
+        self.assertEqual(len(reads),len(set(reads)))
+        changed=self.runs/'1-writer.json'
+        row=json.loads(changed.read_text())
+        # A new request has a new reader; no stale cache masks a missing record.
+        changed.unlink()
+        fresh=server.completed_card_metrics(cards[0],self.runs,record_reader=lambda path:json.loads(path.read_text()))
+        self.assertNotEqual(fresh,expected[0])
+        changed.write_text(json.dumps(row))
+
+
+class TaskCardElapsed(unittest.TestCase):
+    start = '2026-11-09T12:00:00+00:00'
+    stop = '2026-11-09T12:30:00+00:00'
+
+    def test_terminal_time_includes_waits_and_wins_over_stale_workflow(self):
+        card = {'id': 5, 'status': 'DONE', 'closure': {'at': self.stop}}
+        ledger = {'active': {'state': 'stopped', 'started_at': self.start,
+                             'interruption': {'at': '2026-11-09T12:15:00+00:00'}}}
+        metrics = {'runs': [{'started_at': self.start, 'duration_ms': 600000}]}
+        self.assertEqual(server.card_elapsed(card, ledger, metrics, []),
+                         {'state': 'frozen', 'started_at': self.start, 'ended_at': self.stop})
+
+    def test_retry_and_reopen_keep_original_start(self):
+        ledger = {'history': [{'started_at': self.start}], 'active': {'started_at': self.stop}}
+        card = {'id': 5, 'status': 'READY', 'history': [{'action': 'reopen', 'at': self.stop}]}
+        self.assertEqual(server.card_elapsed(card, ledger, {}, []),
+                         {'state': 'running', 'started_at': self.start, 'ended_at': None})
+
+    def test_operator_stop_freezes_and_resume_restarts_the_clock(self):
+        active = {'state': 'stopped', 'started_at': self.start,
+                  'interruption': {'at': self.stop, 'reason': 'Orchestration stopped by the operator'}}
+        card = {'id': 5, 'status': 'READY'}
+        self.assertEqual(server.card_elapsed(card, {'active': active}, {}, [])['ended_at'], self.stop)
+        active['state'] = 'dispatch_pending'
+        self.assertEqual(server.card_elapsed(card, {'active': active}, {}, [])['state'], 'running')
+
+    def test_queue_and_prelaunch_do_not_start_clock_and_legacy_gaps_are_explicit(self):
+        card = {'id': 5, 'status': 'BACKLOG'}
+        ledger = {'active': {'claimed_at': self.start}}
+        summary = {'runs': [{'status': 'launch_failed', 'started_at': self.stop}]}
+        self.assertIsNone(server.card_elapsed(card, ledger, summary, []))
+        ledger = {'history': [{'attempts': [{'invoked_at': self.start}]}]}
+        self.assertEqual(server.card_elapsed(card, ledger, {}, []), {'state': 'unavailable'})

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import urllib.request
 from pathlib import Path
 
@@ -46,6 +47,66 @@ class CliTests(unittest.TestCase):
     def write_config(self, value):
         (self.project / "harmony.json").write_text(json.dumps(value), encoding="utf-8")
 
+    def test_skill_install_is_idempotent_and_preserves_other_skills(self):
+        from harmony import onboarding
+        import tomllib
+
+        home = Path(self._tmp.name) / "codex-home"
+        other = home / "skills" / "other"
+        other.mkdir(parents=True)
+        (other / "SKILL.md").write_text("unrelated")
+        destination = onboarding.install_skill(home)
+        first = destination.read_bytes()
+        self.assertIn("name: harmony-setup", first.decode())
+        self.assertEqual(onboarding.install_skill(home), destination)
+        self.assertEqual(destination.read_bytes(), first)
+        self.assertEqual((other / "SKILL.md").read_text(), "unrelated")
+        package_data = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["setuptools"]["package-data"]["harmony"]
+        self.assertIn("skills/harmony-setup/*", package_data)
+        installer = (ROOT / "install-local.sh").read_text()
+        self.assertIn('nlh" skill install', installer)
+
+    def test_skill_install_refuses_to_overwrite_a_different_skill(self):
+        from harmony import onboarding
+
+        home = Path(self._tmp.name) / "codex-home"
+        destination = onboarding.skill_destination(home)
+        destination.parent.mkdir(parents=True)
+        destination.write_text("user skill")
+        code, _, err = run_cli("skill", "install", "--codex-home", str(home))
+        self.assertEqual(code, 2)
+        self.assertIn("preserved it", err)
+        self.assertEqual(destination.read_text(), "user skill")
+
+    def test_doctor_json_is_read_only_and_reports_prerequisites(self):
+        home = Path(self._tmp.name) / "codex-home"
+        code, out, _ = run_cli("doctor", "--json", "--codex-home", str(home))
+        report = json.loads(out)
+        self.assertEqual(code, 1)
+        self.assertFalse(report["ready"])
+        self.assertEqual({"codex", "claude", "codex_connection", "harmony_setup_skill"},
+                         {item["id"] for item in report["checks"]})
+        self.assertFalse(home.exists())
+
+    def test_doctor_reports_ready_when_prerequisites_are_installed(self):
+        from harmony import codex_bridge, onboarding
+
+        home = Path(self._tmp.name) / "codex-home"
+        onboarding.install_skill(home)
+        codex_bridge.install(home)
+        bin_dir = Path(self._tmp.name) / "bin"
+        bin_dir.mkdir()
+        for command in ("codex", "claude"):
+            executable = bin_dir / command
+            executable.write_text("#!/bin/sh\nexit 0\n")
+            executable.chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": str(bin_dir)}):
+            code, out, _ = run_cli("doctor", "--json", "--codex-home", str(home))
+        report = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertTrue(report["ready"])
+        self.assertTrue(all(item["ok"] for item in report["checks"]))
+
     def test_record_runs_codex_into_the_project_runs_dir(self):
         bin_dir = Path(self._tmp.name) / "bin"
         bin_dir.mkdir()
@@ -71,11 +132,11 @@ class CliTests(unittest.TestCase):
         self.assertIn("codex", out)
         self.assertIn("role Planner", out)
 
-    def test_record_refuses_a_codex_writer(self):
+    def test_record_refuses_an_unscoped_codex_writer(self):
         code, _, err = run_cli("--project", str(self.project), "record", "--task-id", "7", "--role", "writer",
                                "--", "codex", "exec", "--json", "-m", "m", "x")
         self.assertEqual(code, 2)
-        self.assertIn("explicit-model Claude", err)
+        self.assertIn("exact scoped managed Codex write invocation", err)
         self.assertFalse((self.project / ".direct-runs").exists() and any((self.project / ".direct-runs").iterdir()))
 
     def test_record_needs_an_existing_ticket_for_a_numeric_id_even_without_a_tickets_dir(self):

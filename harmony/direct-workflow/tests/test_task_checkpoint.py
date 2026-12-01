@@ -63,22 +63,24 @@ class SchemaTests(Base):
     def test_checkpoint_shape(self):
         cp = tc.update(self.store, "7", {"phase": "implementation", "next_action": "write tests",
                                          "review_findings": [{"id": "F1", "summary": "s", "resolution": "fixed"}]},
-                       no_ticket=False, reset=False)
+                       no_ticket=False, reset=False, expected_revision=0)
         on_disk = json.loads((self.wf / "checkpoints" / "7.json").read_text())
         self.assertEqual(on_disk, cp)
         self.assertEqual(cp["kind"], tc.KIND)
-        self.assertEqual(set(cp), {"kind", "task_id", "updated_at", "ticket", "handoff"})
+        self.assertEqual(set(cp), {"kind", "task_id", "revision", "updated_at", "ticket", "handoff"})
+        self.assertEqual(cp["revision"], 1)
         self.assertEqual(set(cp["handoff"]), set(tc.HANDOFF_FIELDS))
         self.assertIsNone(cp["handoff"]["risks"])  # never given: unknown, not []
 
     def test_unknown_field_refused(self):
         with self.assertRaises(tc.Refused):
-            tc.update(self.store, "7", {"transcript": "..."}, no_ticket=False, reset=False)
+            tc.update(self.store, "7", {"transcript": "..."}, no_ticket=False, reset=False, expected_revision=0)
 
     def test_bad_finding_shape_refused(self):
         for bad in ([{"summary": "no id"}], [{"id": "F1", "extra": "x"}], ["F1"]):
             with self.assertRaises(tc.Refused):
-                tc.update(self.store, "7", {"review_findings": bad}, no_ticket=False, reset=False)
+                tc.update(self.store, "7", {"review_findings": bad}, no_ticket=False, reset=False,
+                          expected_revision=0)
 
     def test_template_validates(self):
         tc.validate_handoff(tc.template(), ticket_owned=True)
@@ -92,7 +94,7 @@ class SchemaTests(Base):
 class BoundednessTests(Base):
     def refused(self, data):
         with self.assertRaises(tc.Refused):
-            tc.update(self.store, "7", data, no_ticket=False, reset=False)
+            tc.update(self.store, "7", data, no_ticket=False, reset=False, expected_revision=0)
         self.assertFalse((self.wf / "checkpoints" / "7.json").exists())
 
     def test_long_string(self):
@@ -116,7 +118,7 @@ class BoundednessTests(Base):
 
 class TicketAuthorityTests(Base):
     def test_ticket_fields_copied(self):
-        cp = tc.update(self.store, "7", {}, no_ticket=False, reset=False)
+        cp = tc.update(self.store, "7", {}, no_ticket=False, reset=False, expected_revision=0)
         t = cp["ticket"]
         self.assertTrue(t["authoritative"])
         self.assertEqual((t["title"], t["status"], t["goal"]), ("Synthetic task", "READY", "Do the synthetic thing"))
@@ -127,29 +129,30 @@ class TicketAuthorityTests(Base):
         for key, value in (("status", "ACCEPTED"), ("acceptance_criteria", []), ("goal", "other"),
                            ("authorization", {"granted": True}), ("title", "x"), ("blocker", None)):
             with self.subTest(key=key), self.assertRaises(tc.Refused):
-                tc.update(self.store, "7", {key: value}, no_ticket=False, reset=False)
+                tc.update(self.store, "7", {key: value}, no_ticket=False, reset=False, expected_revision=0)
 
     def test_task_id_mismatch_refused(self):
         with self.assertRaises(tc.Refused):
-            tc.update(self.store, "7", {"task_id": "8"}, no_ticket=False, reset=False)
+            tc.update(self.store, "7", {"task_id": "8"}, no_ticket=False, reset=False, expected_revision=0)
         self.write_ticket(dict(TICKET, id=8), task_id="9")
         with self.assertRaises(tc.Refused):
-            tc.update(self.store, "9", {}, no_ticket=False, reset=False)
+            tc.update(self.store, "9", {}, no_ticket=False, reset=False, expected_revision=0)
 
     def test_missing_ticket_needs_explicit_opt_out(self):
         with self.assertRaises(tc.Refused):
-            tc.update(self.store, "99", {}, no_ticket=False, reset=False)
+            tc.update(self.store, "99", {}, no_ticket=False, reset=False, expected_revision=0)
         with self.assertRaises(tc.Refused):
-            tc.update(self.store, "7", {}, no_ticket=True, reset=False)
+            tc.update(self.store, "7", {}, no_ticket=True, reset=False, expected_revision=0)
         cp = tc.update(self.store, "99", {"goal": "g", "status": "doing", "acceptance_criteria": ["a"]},
-                       no_ticket=True, reset=False)
+                       no_ticket=True, reset=False, expected_revision=0)
         self.assertFalse(cp["ticket"]["authoritative"])
         self.assertEqual(cp["ticket"]["status"], "doing")
         with self.assertRaises(tc.Refused):
-            tc.update(self.store, "99", {"authorization": {"granted": True}}, no_ticket=True, reset=False)
+            tc.update(self.store, "99", {"authorization": {"granted": True}}, no_ticket=True, reset=False,
+                      expected_revision=1)
 
     def test_bootstrap_reports_drift_and_ticket_wins(self):
-        tc.update(self.store, "7", {"phase": "review"}, no_ticket=False, reset=False)
+        tc.update(self.store, "7", {"phase": "review"}, no_ticket=False, reset=False, expected_revision=0)
         self.write_ticket(dict(TICKET, status="BLOCKED", updated_at="2026-02-01T00:00:00Z"))
         b = tc.bootstrap(self.store, "7")
         self.assertEqual(b["ticket"]["status"], "BLOCKED")
@@ -157,7 +160,7 @@ class TicketAuthorityTests(Base):
         self.assertIn("DRIFT (ticket wins): status", tc.render_bootstrap(b))
 
     def test_bootstrap_flags_vanished_ticket(self):
-        tc.update(self.store, "7", {}, no_ticket=False, reset=False)
+        tc.update(self.store, "7", {}, no_ticket=False, reset=False, expected_revision=0)
         (self.wf / "tickets" / "7.json").unlink()
         b = tc.bootstrap(self.store, "7")
         self.assertEqual(b["ticket"]["status"], "READY")
@@ -166,29 +169,33 @@ class TicketAuthorityTests(Base):
 
 class ReplacementTests(Base):
     def test_replace_not_append(self):
-        tc.update(self.store, "7", {"decisions": ["a", "b"], "phase": "p1"}, no_ticket=False, reset=False)
-        cp = tc.update(self.store, "7", {"decisions": ["c"]}, no_ticket=False, reset=False)
+        tc.update(self.store, "7", {"decisions": ["a", "b"], "phase": "p1"}, no_ticket=False, reset=False,
+                  expected_revision=0)
+        cp = tc.update(self.store, "7", {"decisions": ["c"]}, no_ticket=False, reset=False, expected_revision=1)
         self.assertEqual(cp["handoff"]["decisions"], ["c"])
         self.assertEqual(cp["handoff"]["phase"], "p1")  # omitted field carries over
-        cp = tc.update(self.store, "7", {"next_action": "n"}, no_ticket=False, reset=True)
+        cp = tc.update(self.store, "7", {"next_action": "n"}, no_ticket=False, reset=True, expected_revision=2)
         self.assertIsNone(cp["handoff"]["phase"])
-        self.assertEqual(sorted(p.name for p in (self.wf / "checkpoints").iterdir()), ["7.json"])
+        self.assertEqual(cp["revision"], 3)
+        # Only the checkpoint and its persistent lock file; no history copies.
+        self.assertEqual(sorted(p.name for p in (self.wf / "checkpoints").iterdir()), [".7.lock", "7.json"])
 
     def test_failed_write_keeps_old_file(self):
-        tc.update(self.store, "7", {"phase": "old"}, no_ticket=False, reset=False)
+        tc.update(self.store, "7", {"phase": "old"}, no_ticket=False, reset=False, expected_revision=0)
         path = self.wf / "checkpoints" / "7.json"
         before = path.read_text()
         with mock.patch.object(tc.os, "replace", side_effect=OSError("boom")), self.assertRaises(OSError):
-            tc.update(self.store, "7", {"phase": "new"}, no_ticket=False, reset=False)
+            tc.update(self.store, "7", {"phase": "new"}, no_ticket=False, reset=False, expected_revision=1)
         self.assertEqual(path.read_text(), before)
-        self.assertEqual([p.name for p in path.parent.iterdir()], ["7.json"])  # temp file cleaned up
+        # temp file cleaned up; the lock file persists by design
+        self.assertEqual(sorted(p.name for p in path.parent.iterdir()), [".7.lock", "7.json"])
 
     def test_refused_update_keeps_old_file(self):
-        tc.update(self.store, "7", {"phase": "old"}, no_ticket=False, reset=False)
+        tc.update(self.store, "7", {"phase": "old"}, no_ticket=False, reset=False, expected_revision=0)
         path = self.wf / "checkpoints" / "7.json"
         before = path.read_text()
         with self.assertRaises(tc.Refused):
-            tc.update(self.store, "7", {"status": "DONE"}, no_ticket=False, reset=False)
+            tc.update(self.store, "7", {"status": "DONE"}, no_ticket=False, reset=False, expected_revision=1)
         self.assertEqual(path.read_text(), before)
 
 
@@ -197,7 +204,7 @@ class BootstrapTests(Base):
         (self.root / "AGENTS.md").write_text("a")
         (self.root / "CLAUDE.md").write_text("c")
         tc.update(self.store, "7", {"phase": "implementation", "next_action": "run tests"},
-                  no_ticket=False, reset=False)
+                  no_ticket=False, reset=False, expected_revision=0)
         text = tc.render_bootstrap(tc.bootstrap(self.store, "7"))
         idx = [text.index(h) for h in ("## 1.", "AGENTS.md", "CLAUDE.md", "## 2.", "## 3.", "## 4.")]
         self.assertEqual(idx, sorted(idx))
@@ -220,7 +227,7 @@ class BootstrapTests(Base):
         self.assertIn("- blocker: none\n", tc.render_bootstrap(tc.bootstrap(self.store, "7")))
         self.write_ticket(dict(TICKET, blocker="waiting on review"))
         self.assertIn("- blocker: waiting on review\n", tc.render_bootstrap(tc.bootstrap(self.store, "7")))
-        tc.update(self.store, "99", {"goal": "g"}, no_ticket=True, reset=False)
+        tc.update(self.store, "99", {"goal": "g"}, no_ticket=True, reset=False, expected_revision=0)
         self.assertIn("- blocker: unknown\n", tc.render_bootstrap(tc.bootstrap(self.store, "99")))
 
     def test_narrow_grant_is_not_blanket_authority(self):
@@ -233,7 +240,7 @@ class BootstrapTests(Base):
         self.assertIn(f"- authorization scope: not shown; read the full `authorization` in {ticket_path} "
                       "before any privileged action (a grant covers only what it names)", text)
         self.assertLess(text.index("authorization_granted"), text.index("authorization scope"))
-        tc.update(self.store, "99", {"goal": "g"}, no_ticket=True, reset=False)
+        tc.update(self.store, "99", {"goal": "g"}, no_ticket=True, reset=False, expected_revision=0)
         text = tc.render_bootstrap(tc.bootstrap(self.store, "99"))
         self.assertIn("- authorization scope: none recorded; obtain explicit approval", text)
 
@@ -247,7 +254,7 @@ class BootstrapTests(Base):
         (fresh / "AGENTS.md").write_text("a")
         with contextlib.redirect_stdout(io.StringIO()):
             code = tc.main(["update", "--task-id", "7", "--project-root", str(fresh),
-                            "--workflow-dir", str(self.wf), "--phase", "review"])
+                            "--workflow-dir", str(self.wf), "--expected-revision", "0", "--phase", "review"])
         self.assertEqual(code, 0)
         self.assertTrue((self.wf / "checkpoints" / "7.json").is_file())
         with mock.patch.dict(os.environ, {"TASK_WORKFLOW_DIR": str(self.wf)}):
@@ -261,37 +268,45 @@ class BootstrapTests(Base):
     def test_checkpoint_dir_override(self):
         other = Path(self._tmp.name) / "cps"
         with mock.patch.dict(os.environ, {"TASK_CHECKPOINT_DIR": str(other)}):
-            code, _, _ = self.cli("update", "--task-id", "7", "--next-action", "x")
+            code, _, _ = self.cli("update", "--task-id", "7", "--expected-revision", "0", "--next-action", "x")
         self.assertEqual(code, 0)
         self.assertTrue((other / "7.json").is_file())
 
     def test_cli_from_stdin_and_refusal_exit(self):
-        code, _, _ = self.cli("update", "--task-id", "7", "--from", "-", stdin=json.dumps({"risks": ["r"]}))
+        code, _, _ = self.cli("update", "--task-id", "7", "--expected-revision", "0", "--from", "-",
+                              stdin=json.dumps({"risks": ["r"]}))
         self.assertEqual(code, 0)
-        code, _, err = self.cli("update", "--task-id", "7", "--from", "-", stdin=json.dumps({"status": "DONE"}))
+        code, _, err = self.cli("update", "--task-id", "7", "--expected-revision", "1", "--from", "-",
+                                stdin=json.dumps({"status": "DONE"}))
         self.assertEqual(code, 2)
         self.assertIn("owned by the ticket", err)
+        code, _, err = self.cli("update", "--task-id", "7", "--expected-revision", "0", "--from", "-",
+                                stdin=json.dumps({"risks": ["stale"]}))
+        self.assertEqual(code, 2)
+        self.assertIn("revision 1, not 0", err)
         code, out, _ = self.cli("show", "--task-id", "7")
         self.assertEqual(json.loads(out)["handoff"]["risks"], ["r"])
 
 
 class LiveContextTests(Base):
-    def rewrite(self, ctx, *extra):
-        return self.cli("rewrite", "--task-id", "7", "--from", "-", *extra, stdin=json.dumps(ctx))
+    def rewrite(self, ctx, *extra, revision="1"):
+        return self.cli("rewrite", "--task-id", "7", "--expected-revision", revision, "--from", "-", *extra,
+                        stdin=json.dumps(ctx))
 
     def test_whole_context_rewrite_drops_stale_details(self):
         tc.update(self.store, "7", {"plan": ["old step"], "phase": "p1", "decisions": ["stale"],
-                                    "open_questions": ["q"], "next_action": "old"}, no_ticket=False, reset=False)
+                                    "open_questions": ["q"], "next_action": "old"}, no_ticket=False, reset=False,
+                  expected_revision=0)
         code, _, err = self.rewrite({"plan": ["new step"], "next_action": "new"})
         self.assertEqual((code, err), (0, ""))
         h = json.loads((self.wf / "checkpoints" / "7.json").read_text())["handoff"]
         self.assertEqual((h["plan"], h["next_action"]), (["new step"], "new"))
         self.assertEqual((h["phase"], h["decisions"], h["open_questions"]), (None, None, None))
-        self.assertEqual(sorted(p.name for p in (self.wf / "checkpoints").iterdir()), ["7.json"])
+        self.assertEqual(sorted(p.name for p in (self.wf / "checkpoints").iterdir()), [".7.lock", "7.json"])
 
     def test_rewrite_refuses_dropping_sole_evidence_pointer(self):
         tc.update(self.store, "7", {"evidence_refs": ["evidence/run-3.json", "evidence/task7/INDEX.md"]},
-                  no_ticket=False, reset=False)
+                  no_ticket=False, reset=False, expected_revision=0)
         path = self.wf / "checkpoints" / "7.json"
         before = path.read_text()
         code, _, err = self.rewrite({"evidence_refs": ["evidence/index.md"]})
@@ -306,17 +321,17 @@ class LiveContextTests(Base):
 
     def test_field_update_cannot_drop_sole_evidence_pointer(self):
         tc.update(self.store, "7", {"evidence_refs": ["evidence/only.json"]},
-                  no_ticket=False, reset=False)
+                  no_ticket=False, reset=False, expected_revision=0)
         path = self.wf / "checkpoints" / "7.json"
         before = path.read_text()
-        code, _, err = self.cli("update", "--task-id", "7", "--from", "-",
+        code, _, err = self.cli("update", "--task-id", "7", "--expected-revision", "1", "--from", "-",
                                 stdin=json.dumps({"evidence_refs": []}))
         self.assertEqual(code, 2)
         self.assertIn("evidence/only.json", err)
         self.assertEqual(path.read_text(), before)
 
     def test_rewrite_is_bounded_and_atomic(self):
-        tc.update(self.store, "7", {"phase": "old"}, no_ticket=False, reset=False)
+        tc.update(self.store, "7", {"phase": "old"}, no_ticket=False, reset=False, expected_revision=0)
         before = (self.wf / "checkpoints" / "7.json").read_text()
         for bad in ({"changes": ["diff --git a/x b/x"]}, {"status": "DONE"}, {"transcript": "..."},
                     {"plan": ["p"] * (tc.MAX_ITEMS + 1)}):
@@ -324,22 +339,30 @@ class LiveContextTests(Base):
             self.assertEqual(code, 2)
         self.assertEqual((self.wf / "checkpoints" / "7.json").read_text(), before)
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            tc.main(["rewrite", "--task-id", "7"])  # --from is required: no accidental wipe
+            tc.main(["rewrite", "--task-id", "7", "--expected-revision", "1"])  # --from is required: no wipe
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            tc.main(["rewrite", "--task-id", "7", "--from", "-"])  # and so is the revision: no blind reset
 
     def test_old_checkpoint_without_plan_still_works(self):
-        tc.update(self.store, "7", {"phase": "impl", "decisions": ["d"]}, no_ticket=False, reset=False)
+        tc.update(self.store, "7", {"phase": "impl", "decisions": ["d"]}, no_ticket=False, reset=False,
+                  expected_revision=0)
         path = self.wf / "checkpoints" / "7.json"
         old = json.loads(path.read_text())
         del old["handoff"]["plan"]
+        del old["revision"]  # a pre-revision checkpoint reads as revision 0
         path.write_text(json.dumps(old))
         self.assertIn("- plan: unknown\n", tc.render_bootstrap(tc.bootstrap(self.store, "7")))
-        cp = tc.update(self.store, "7", {"next_action": "n"}, no_ticket=False, reset=False)
+        with self.assertRaises(tc.StaleRevision):
+            tc.update(self.store, "7", {"next_action": "n"}, no_ticket=False, reset=False, expected_revision=1)
+        cp = tc.update(self.store, "7", {"next_action": "n"}, no_ticket=False, reset=False, expected_revision=0)
         self.assertEqual((cp["handoff"]["plan"], cp["handoff"]["decisions"]), (None, ["d"]))
+        self.assertEqual(cp["revision"], 1)
 
     def test_bootstrap_order_context_before_metadata(self):
         (self.root / "AGENTS.md").write_text("a")
         tc.update(self.store, "7", {"plan": ["step A"], "open_questions": ["why X"], "next_action": "do A",
-                                    "evidence_refs": ["evidence/e.json"]}, no_ticket=False, reset=False)
+                                    "evidence_refs": ["evidence/e.json"]}, no_ticket=False, reset=False,
+                  expected_revision=0)
         text = tc.render_bootstrap(tc.bootstrap(self.store, "7"))
         order = ("## 1.", "AGENTS.md", "## 2.", "- goal (ticket): Do the synthetic thing", "  - It works",
                  "  - step A", "unresolved issues / open questions:", "- next action: do A",
@@ -349,7 +372,7 @@ class LiveContextTests(Base):
         self.assertNotIn("STALE", text)
 
     def test_ticket_drift_marks_context_stale(self):
-        tc.update(self.store, "7", {"phase": "review"}, no_ticket=False, reset=False)
+        tc.update(self.store, "7", {"phase": "review"}, no_ticket=False, reset=False, expected_revision=0)
         self.write_ticket(dict(TICKET, status="BLOCKED", acceptance_criteria=["New criterion"]))
         b = tc.bootstrap(self.store, "7")
         self.assertTrue(b["context_stale"])
@@ -358,8 +381,9 @@ class LiveContextTests(Base):
         self.assertLess(text.index("## 3."), text.index("DRIFT (ticket wins): status"))
 
     def test_no_ticket_context_is_marked_not_authoritative(self):
-        tc.update(self.store, "99", {"goal": "g", "acceptance_criteria": ["a"]}, no_ticket=True, reset=False)
-        code, _, _ = self.cli("rewrite", "--task-id", "99", "--no-ticket", "--from", "-",
+        tc.update(self.store, "99", {"goal": "g", "acceptance_criteria": ["a"]}, no_ticket=True, reset=False,
+                  expected_revision=0)
+        code, _, _ = self.cli("rewrite", "--task-id", "99", "--no-ticket", "--expected-revision", "1", "--from", "-",
                               stdin=json.dumps({"goal": "g2", "plan": ["p"]}))
         self.assertEqual(code, 0)
         text = tc.render_bootstrap(tc.bootstrap(self.store, "99"))
@@ -374,7 +398,7 @@ class EvidenceTests(Base):
         (self.root / "evidence" / "task7" / "INDEX.md").write_text("x")
         tc.update(self.store, "7", {"evidence_refs": ["evidence/gone.json", "reviewer round 1 PASS",
                                                       "evidence/task7/INDEX.md"]},
-                  no_ticket=False, reset=False)
+                  no_ticket=False, reset=False, expected_revision=0)
         b = tc.bootstrap(self.store, "7")
         status = {e["ref"]: e["status"] for e in b["evidence"]}
         self.assertEqual(status, {"evidence/task7/INDEX.md": "present", "Merged as abc123": "not-a-path",

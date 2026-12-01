@@ -140,13 +140,14 @@ class Archive(ArchiveFixture):
         self.assertEqual(status, 200, body)
         doc = self.ticket(1)
         self.assertNotEqual(doc["status"], "DONE")
-        self.assertTrue(doc["board"]["archived"])  # reopening is not a Restore
-        status, body = self.call("PATCH", "/api/tasks/1", {"notes": "still hidden", "expected_revision": 2})
-        self.assertEqual((status, body["card"]["board"]["archived"]), (200, True), body)
-        # Restore works on an archived card that is no longer DONE.
-        status, body = self.call("POST", "/api/tasks/1/restore", {"expected_revision": 3})
+        # An explicit Reopen brings the card back to To Do, visible; the archive stays in its history.
+        self.assertEqual((doc["board"]["archived"], doc["board"]["stage"]), (False, "Next"))
+        self.assertIn("archived", doc["history"][-1]["board_fields"])
+        status, body = self.call("PATCH", "/api/tasks/1", {"notes": "visible again", "expected_revision": 2})
         self.assertEqual((status, body["card"]["board"]["archived"]), (200, False), body)
-        self.assertEqual([e["action"] for e in self.ticket(1)["history"]], ["archive", "reopen", "edit", "restore"])
+        # Nothing is left to restore.
+        self.assertEqual(self.call("POST", "/api/tasks/1/restore", {"expected_revision": 3})[0], 409)
+        self.assertEqual([e["action"] for e in self.ticket(1)["history"]], ["archive", "reopen", "edit"])
 
     def test_archive_and_restore_keep_pending_approvals_and_grants_but_edits_stale_them(self):
         self.auto_closed(20)
@@ -272,11 +273,11 @@ class CompletionDisplay(ArchiveFixture):
         self.run_graph(7, finish_release=False)
         self.write(graph_ticket(7, authorization={"granted": True, "release_granted": False}))
         before = self.ticket(7)
-        self.call("POST", "/api/tasks/7/done", {"expected_revision": 0})
+        self.close_historically(7)  # a historical manual closure (Mark Done is retired)
         completion = self.board()[7]["completion"]
         self.assertEqual((completion["kind"], completion["label"], completion["release_unauthorized"]),
                          ("manual", "Closed manually · Unverified", True))
-        # Mark Done grants nothing: no release, commit, merge or publication.
+        # A manual closure grants nothing: no release, commit, merge or publication.
         self.assertEqual((self.ticket(7)["authorization"], self.ticket(7).get("approvals")),
                          (before["authorization"], None))
         # A board record check is not verification.
@@ -287,7 +288,7 @@ class CompletionDisplay(ArchiveFixture):
         # Records that fully hold: a manual closure made before the board's sync saw the graph.
         self.write(graph_ticket(8))
         self.run_graph(8)
-        store.Board(self.workflow).close(8, expected_revision=0, actor="t", now="2026-10-13T00:00:00Z")
+        self.close_historically(8, by="t", at="2026-10-13T00:00:00Z")
         self.assertEqual(self.board()[8]["completion"]["label"], "Closed manually · Verified")
 
     def test_agent_claims_and_missing_or_failed_tests_never_close(self):
@@ -341,12 +342,12 @@ class ArchivePage(ArchiveFixture):
         self.assertIn("Completion summary", shots["inspect"]["inspect"])
         self.assertIn("Verified clean working tree", shots["inspect"]["inspect"])
 
-    def test_lanes_badges_archive_view_restore_and_bulk(self):
+    def test_lanes_badges_archive_header_view_and_restore(self):
         self.auto_closed(20)
         self.write(graph_ticket(7))
         self.run_graph(7, finish_release=False)
         self.write(graph_ticket(7, authorization={"granted": True, "release_granted": False}))
-        self.call("POST", "/api/tasks/7/done", {"expected_revision": 0})
+        self.close_historically(7)
         self.call("PATCH", "/api/tasks/7", {"next_action": "Ship the release", "gate": "release",
                                             "verification": "verified", "expected_revision": 1})
         self.write({**graph_ticket(9, status="BLOCKED"),
@@ -358,18 +359,18 @@ class ArchivePage(ArchiveFixture):
                       if c["status"] == "DONE" and not c["board"]["archived"])
         responses["/api/tasks/1/restore"] = {"body": self.call("POST", "/api/tasks/1/restore",
                                                                {"expected_revision": 1})[1]}
-        responses["/api/tasks/archive"] = {"body": {"ok": True, "cards": []}}
         shots = self.page("#kanban", responses, [
-            {"snapshot": "board"}, {"click": "#archive-done"}, {"snapshot": "bulk"},
+            {"snapshot": "board"},
             {"click": "#show-archived"}, {"snapshot": "archived"},
             {"click": '#lanes .card[data-id="1"] .archive'}, {"snapshot": "restored"}])
         board = shots["board"]["kanban"]
-        self.assertEqual(board["bulkLane"], "Done")
+        self.assertIsNone(board["bulk"])
+        self.assertEqual([h["stage"] for h in board["laneHeads"] if h["archiveInHead"]], ["Done"])
         self.assertFalse(board["filters"])
         self.assertEqual(board["laneTitles"], ["To Do", "In Progress", "Blocked", "Done"])
         self.assertNotIn("1", board["lanes"])
         self.assertNotIn("10", board["lanes"])
-        self.assertEqual((board["archivedToggle"], board["bulk"]), ("Archived (2)", {"hidden": False, "disabled": False}))
+        self.assertEqual(board["archivedToggle"], "Archived (2)")
         self.assertIn("Verified complete", board["flags"]["20"])
         self.assertTrue(board["fieldsHidden"]["20"])
         self.assertNotIn("gate", board["flags"]["20"].replace("Verified complete", ""))
@@ -378,24 +379,23 @@ class ArchivePage(ArchiveFixture):
         self.assertIn("Manual closure: administrative only", board["flagTitles"]["7"]["Closed manually · Unverified"])
         self.assertIn("release approval", board["flagTitles"]["7"]["release not authorized"])
         # Every DONE card hides its stale next action and gate (Inspect keeps them); the record
-        # checkbox never makes a manual closure verified.
+        # check never makes a manual closure verified, and its audit badge is no longer on cards
+        # (Inspect's Manual audit and the ticket history keep the value).
         self.assertTrue(board["fieldsHidden"]["7"])
         self.assertNotIn("gate", board["flags"]["7"].replace("not authorized", ""))
-        self.assertIn("Record checked", board["flags"]["7"])
+        self.assertNotIn("Record checked", board["flags"]["7"])
         self.assertNotIn("Closed manually · Verified", board["flags"]["7"])
         self.assertFalse(board["fieldsHidden"]["2"])
         self.assertIn("unassessed at intake", board["flags"]["9"])
         self.assertIn("Unassessed at intake", board["flagTitles"]["9"]["unassessed at intake"])
-        self.assertIn("Record unchecked", board["flags"]["2"])
-        self.assertIn("not tests", board["flagTitles"]["2"]["Record unchecked"])
+        self.assertNotIn("Record unchecked", board["flags"]["2"])
+        self.assertNotIn("Record unchecked", board["flagTitles"]["2"])
         self.assertNotIn("state not verified", json.dumps(board["flags"]))
         self.assertEqual((board["archive"]["20"], board["archive"]["2"]), ("Archive", None))
-        bulk = shots["bulk"]["requests"][0]
-        self.assertEqual((bulk["path"], sorted(t["id"] for t in bulk["body"]["tasks"])), ("/api/tasks/archive", done))
         archived = shots["archived"]["kanban"]
-        self.assertEqual((archived["lanes"], archived["archive"]["1"], archived["bulk"]["hidden"]),
-                         ({"1": "Archived", "10": "Archived"}, "Restore", True))
-        self.assertEqual(archived["archive"]["10"], "Restore")  # Restore stays available once reopened
+        self.assertEqual((archived["lanes"], archived["archive"]["1"], archived["archivedToggle"]),
+                         ({"1": "Archived", "10": "Archived"}, "Restore", "Back to board"))
+        self.assertEqual(archived["archive"]["10"], "Restore")  # a hand-written archived non-Done record keeps Restore
         self.assertEqual(shots["restored"]["requests"][-1], {"path": "/api/tasks/1/restore", "method": "POST",
                                                              "body": {"expected_revision": 1}})
         self.assertEqual(shots["restored"]["kanban"]["lanes"], {"10": "Archived"})

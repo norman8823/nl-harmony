@@ -366,6 +366,7 @@ class QuotaWorker:
         self.stop = threading.Event()
         self.thread: threading.Thread | None = None
         self.cycles = 0
+        self.failures = 0
 
     def start(self) -> None:
         if self.thread is None:
@@ -374,7 +375,10 @@ class QuotaWorker:
 
     def _run(self) -> None:
         while not self.stop.is_set():
-            self.collector.state(max_age=self.interval / 2)  # the collector's lock and throttle still apply
+            try:
+                self.collector.state(max_age=self.interval / 2)  # the collector's lock and throttle still apply
+            except Exception:  # noqa: BLE001 - one bad cycle never ends scheduled collection
+                self.failures += 1
             self.cycles += 1
             self.stop.wait(self.interval)
 
@@ -514,10 +518,34 @@ CLI_TOO_LARGE = "Claude /usage output too large"
 CLI_STOPPED = "Claude reading stopped"
 CLI_UNSAFE = "Claude quota lock or cache path is unsafe"
 CLI_CACHE_FAILED = "Claude quota cache could not be written"
+CLI_FAILED = "Claude /usage reading failed unexpectedly"
 CLI_REASONS = frozenset((CLI_NOT_FOUND, CLI_NOT_STARTED, CLI_EXITED, CLI_NEEDS_SETUP, CLI_TIMEOUT, CLI_NOT_REFRESHED,
                          CLI_NO_WEEKLY, CLI_AMBIGUOUS, CLI_RATE_LIMITED, CLI_ERROR, CLI_TOO_LARGE, CLI_STOPPED,
-                         CLI_UNSAFE, CLI_CACHE_FAILED))
+                         CLI_UNSAFE, CLI_CACHE_FAILED, CLI_FAILED))
 STOP_REASONS = frozenset((CLI_NEEDS_SETUP, CLI_RATE_LIMITED, CLI_ERROR))  # settled: no point waiting longer
+_TRY_USAGE = "run claude in a terminal in this project's folder and type /usage to see what it shows"
+# What a person can do about each reason. Every reason is retried on the bounded schedule regardless;
+# these say when waiting is enough and what to fix when it is not.
+CLI_ACTIONS = {
+    CLI_NOT_FOUND: "Install Claude Code or put claude on the PATH the Companion starts with, then restart the Companion",
+    CLI_NOT_STARTED: "Check that claude starts in a terminal; Harmony retries at the next check",
+    CLI_EXITED: f"Retried at the next check; if this repeats, {_TRY_USAGE}",
+    CLI_NEEDS_SETUP: "Run claude in a terminal in this project's folder, trust the folder or sign in, "
+                     "then wait for the next check",
+    CLI_TIMEOUT: f"Retried at the next check; if this repeats, {_TRY_USAGE}",
+    CLI_NOT_REFRESHED: "Claude showed only its cached usage; retried at the next check, no action needed",
+    CLI_NO_WEEKLY: f"Retried at the next check; if this repeats, {_TRY_USAGE} and check it lists "
+                   "Current week (all models)",
+    CLI_AMBIGUOUS: f"Retried at the next check; if this repeats, {_TRY_USAGE} and report what it shows",
+    CLI_RATE_LIMITED: "No action needed; Harmony waits longer before each retry (at most an hour)",
+    CLI_ERROR: f"Retried at the next check; if this repeats, {_TRY_USAGE} to see the error",
+    CLI_TOO_LARGE: f"Retried at the next check; if this repeats, {_TRY_USAGE}",
+    CLI_STOPPED: "This Companion is closing; another running Companion or the next start continues reading",
+    CLI_UNSAFE: "Make Harmony's state folder (harmony-<your uid> in the system temporary folder) a private "
+                "directory owned by you, then restart the Companion",
+    CLI_CACHE_FAILED: "Free disk space or fix permissions in the system temporary folder; retried at the next check",
+    CLI_FAILED: "Retried at the next check; if this repeats, restart the Companion",
+}
 
 _OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 _CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -632,24 +660,34 @@ def weekly_reading(text: str, now: float) -> tuple[tuple[float, float | None, in
     return (used, reset_epoch(reset_line, now) if reset_line else None, offset), None
 
 
+def _blocked(text: str) -> str | None:
+    """The setup prompt, rate limit or error `text` shows, if any (in that order)."""
+    if SETUP_PROMPT.search(text):
+        return CLI_NEEDS_SETUP
+    if RATE_LIMITED.search(text):
+        return CLI_RATE_LIMITED
+    if REPORTED_ERROR.search(text):
+        return CLI_ERROR
+    return None
+
+
 def judge_usage(text: str, starts: list[int], walls: list[float]) -> tuple[dict[str, Any] | None, str]:
     """The refreshed reading from everything read after `/usage` was sent
     (`starts[i]` is where read i begins in `text`, `walls[i]` when it arrived),
     or why there is none yet."""
     marks = [m.start() for m in PROGRESS.finditer(text)]
     if not marks:
-        return None, CLI_NOT_REFRESHED  # no refresh observed: the pane may be the cached one
+        # No refresh observed: a dialog or error shown instead (e.g. a late trust
+        # prompt) is the reason; otherwise the pane may be the cached one.
+        return None, _blocked(text) or CLI_NOT_REFRESHED
     later = bisect.bisect_right(starts, marks[-1])  # the first read after the one holding the marker
     if later >= len(starts):
         return None, CLI_NOT_REFRESHED
     tail = text[starts[later]:]
     # Prompts and errors first: a pane that also shows (cached) quota is never a reading.
-    if SETUP_PROMPT.search(tail):
-        return None, CLI_NEEDS_SETUP
-    if RATE_LIMITED.search(tail):
-        return None, CLI_RATE_LIMITED
-    if REPORTED_ERROR.search(tail):
-        return None, CLI_ERROR
+    blocked = _blocked(tail)
+    if blocked:
+        return None, blocked
     # Completion is the refreshed pane's own footer ("Usage credits", then "Esc to
     # cancel"), not just a section boundary: a partial redraw is still pending.
     done = COMPLETED.search(tail)
@@ -879,7 +917,8 @@ class ClaudeCliQuota:
         """The shared cache (whichever Companion read it), else this process's own result."""
         doc = load_cli_cache(self.cache)
         if doc is not None and self.error != CLI_UNSAFE:
-            return {"snapshot": doc["snapshot"], "error": doc["error"], "attempted": True}
+            return {"snapshot": doc["snapshot"], "error": doc["error"], "attempted": True,
+                    "checked_at": doc["checked_at"], "next_check_at": doc["retry_at"]}
         return {"snapshot": self.last, "error": self.error, "attempted": self.attempted}
 
     def abort(self) -> None:
@@ -928,7 +967,10 @@ class ClaudeCliQuota:
 
     def _read_and_keep(self, doc: dict[str, Any] | None) -> None:
         self.reads += 1
-        snap, reason = self._read()
+        try:
+            snap, reason = self._read()
+        except Exception:  # noqa: BLE001 - recorded and retried on the normal schedule, never a guess
+            snap, reason = None, CLI_STOPPED if self.aborted.is_set() else CLI_FAILED
         if reason == CLI_STOPPED:  # this Companion is closing: leave the shared state for the others
             self.error, self.attempted = reason, True
             return
@@ -1030,25 +1072,40 @@ STALE_AFTER = 120.0  # about two background refresh intervals
 
 def present(snap: dict[str, Any] | None, now: float, *, error: str | None = None,
             missing: str = "No reading yet", pending: bool = False,
-            stale_after: float | None = STALE_AFTER) -> dict[str, Any]:
+            stale_after: float | None = STALE_AFTER, checked_at: float | None = None,
+            next_check_at: float | None = None) -> dict[str, Any]:
     """A weekly reading and its `state`: pending (first check not finished),
     unavailable (no reading), fresh, stale (the latest refresh failed or the
     reading is older than `stale_after`; the last value and its time are kept)
-    or expired (its reset time passed, or without one older than a week)."""
+    or expired (its reset time passed, or without one older than a week; the
+    old value is withheld, its measured and reset times and why no newer
+    reading replaced it are kept). `checked_at`/`next_check_at`, when the
+    collector knows them, are when it last tried and will next try: attempt
+    times, never measurement times. A known failure reason carries its
+    `action`: what to do about it, or that waiting for the next check is enough."""
+    schedule = {key: value for key, value in (("checked_at", checked_at), ("next_check_at", next_check_at))
+                if value is not None}
+    if error in CLI_ACTIONS:
+        schedule["action"] = CLI_ACTIONS[error]
     if snap is None:
         if pending:
-            return {"available": False, "state": "pending", "note": "Checking weekly allowance"}
-        return {"available": False, "state": "unavailable", "note": error or missing}
+            return {"available": False, "state": "pending", "note": "Checking weekly allowance", **schedule}
+        return {"available": False, "state": "unavailable", "note": error or missing, **schedule}
     resets, measured = snap.get("resets_at"), snap["measured_at"]
     expired = resets <= now if resets is not None else now - measured >= WEEK_SECONDS
     if expired:
-        return {"available": False, "state": "expired", "note": "Weekly window has reset; a new reading is needed",
-                "last_measured_at": measured}
+        shown = {"available": False, "state": "expired", "note": "Weekly window has reset; a new reading is needed",
+                 "last_measured_at": measured, **schedule}
+        if resets is not None:
+            shown["last_resets_at"] = resets
+        if error:
+            shown["refresh_error"] = error
+        return shown
     stale = bool(error) or (stale_after is not None and now - measured > stale_after)
     return {"available": True, "state": "stale" if stale else "fresh", "stale": stale,
             "remaining_percent": snap["remaining_percent"], "used_percent": snap["used_percent"],
             "resets_at": resets, "measured_at": measured, "source": snap["source"],
-            "window_minutes": WEEK_MINUTES, "refresh_error": error, "stale_after_seconds": stale_after}
+            "window_minutes": WEEK_MINUTES, "refresh_error": error, "stale_after_seconds": stale_after, **schedule}
 
 
 class QuotaSource:
@@ -1083,15 +1140,20 @@ class QuotaSource:
                            stale_after=self.stale_after)
         state = self.claude_cli.peek()
         polled = state["snapshot"]
-        shown = present(polled, now, error=state["error"], stale_after=CLAUDE_STALE_AFTER) if polled else None
+        schedule = {"checked_at": state.get("checked_at"), "next_check_at": state.get("next_check_at")}
+        shown = present(polled, now, error=state["error"], stale_after=CLAUDE_STALE_AFTER,
+                        **schedule) if polled else None
         if shown is not None and shown["state"] == "fresh":
             return shown  # an older or replayed status-line value never replaces a fresh /usage reading
         if line is not None and (polled is None or line["measured_at"] > polled["measured_at"]):
-            return present(line, now, stale_after=self.stale_after)
+            fallback = present(line, now, stale_after=self.stale_after)
+            if fallback["state"] == "expired":  # no value shown: keep why /usage has not replaced it, and when
+                fallback = present(line, now, error=state["error"], stale_after=self.stale_after, **schedule)
+            return fallback
         if shown is not None:
             return shown
         return present(None, now, error=state["error"], pending=not state["attempted"],
-                       missing="No Claude reading yet")
+                       missing="No Claude reading yet", **schedule)
 
     def payload(self) -> dict[str, Any]:
         now = self.wall()

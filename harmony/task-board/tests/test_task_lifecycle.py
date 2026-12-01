@@ -2,7 +2,8 @@
 """Manual task lifecycle on the canonical tickets.
 
 Create without an intake allocator, edit the canonical title/details/status,
-Mark Done, Reopen, the history audit, protected fields, optimistic
+the retired manual Done paths (refused; historical closures stay readable),
+Reopen to To Do, the history audit, protected fields, optimistic
 concurrency, the gates automatic completion needs, and no repeat closure.
 Temporary workflow directories and an ephemeral loopback server only.
 
@@ -49,6 +50,24 @@ class LifecycleFixture(BoardFixture):
     def call(self, method: str, path: str, body: dict | None = None):
         status, data = self.request(method, path, body)
         return status, json.loads(data)
+
+    def close_historically(self, task_id: int, *, note: str | None = None, by: str = "human",
+                           at: str = "2026-09-01T00:00:00Z") -> dict:
+        """A manual closure exactly as the retired Mark Done stored it. Fixtures only: no API makes one now."""
+        doc = self.ticket(task_id)
+        board = doc.get("board") or {}
+        revision = int(board.get("revision") or 0) + 1
+        previous = doc.get("status")
+        doc["status"] = "DONE"
+        doc["lifecycle"] = {**(doc.get("lifecycle") or {}), "closure": {
+            "kind": "manual", "label": store.MANUAL_CLOSURE, "at": at, "by": by, "previous_status": previous,
+            "note": note}}
+        doc["board"] = {**board, "stage": "Done", "revision": revision}
+        doc["history"] = (doc.get("history") or []) + [{
+            "at": at, "by": by, "action": "manual_close", "revision": revision,
+            "changes": {"status": {"from": previous, "to": "DONE"}}}]
+        self.write(doc)
+        return doc
 
     def board(self) -> dict:
         return {card["id"]: card for card in self.call("GET", "/api/board")[1]["cards"]}
@@ -179,59 +198,84 @@ class ManualEdit(LifecycleFixture):
                               ({"title": "Valid title", "links": [{"target": "javascript:alert(1)"}]}, 400),
                               ({"title": "x"}, 400), ({"status": "SHIPPED"}, 400),
                               ({"status": "DONE", "stage": "Next"}, 409),
+                              ({"status": "DONE"}, 409), ({"status": "DONE", "stage": "Done"}, 409),
+                              ({"status": "CANCELLED"}, 409),
                               ({"stage": "Done"}, 409)):
             with self.subTest(payload=payload):
                 status, body = self.call("PATCH", "/api/tasks/6", {**payload, "expected_revision": 3})
                 self.assertEqual(status, code, body)
                 self.assertEqual(self.path(6).read_bytes(), raw)
 
-    def test_stale_edit_409_for_patch_done_and_reopen(self):
+    def test_stale_edit_409_and_the_retired_done_route_never_closes(self):
         self.assertEqual(self.call("PATCH", "/api/tasks/6", {"notes": "a", "expected_revision": 3})[0], 200)
         status, body = self.call("PATCH", "/api/tasks/6", {"title": "Lost update", "expected_revision": 3})
         self.assertEqual((status, body["stale"], body["stored_revision"]), (409, True, 4))
-        self.assertEqual(self.call("POST", "/api/tasks/6/done", {"expected_revision": 3})[0], 409)
-        self.assertEqual(self.call("POST", "/api/tasks/6/done", {"expected_revision": 4})[0], 200)
+        raw = self.path(6).read_bytes()
+        for revision in (3, 4):
+            status, body = self.call("POST", "/api/tasks/6/done", {"expected_revision": revision})
+            self.assertEqual(status, 409)
+            self.assertIn("Mark Done is retired", body["error"])
         self.assertEqual(self.call("POST", "/api/tasks/6/reopen", {"expected_revision": 4})[0], 409)
         self.assertEqual(self.call("POST", "/api/tasks/6/reopen", {})[0], 400)
-        self.assertEqual(self.ticket(6)["status"], "DONE")
+        self.assertEqual(self.path(6).read_bytes(), raw)
+        self.assertEqual(self.ticket(6)["status"], "IMPLEMENTING")
 
     def test_unsupported_shapes_refuse_canonical_edits_but_board_edits_work(self):
-        self.write({**graph_ticket(7), "history": "free text log", "scope": "a string scope"})
-        self.assertEqual(self.call("PATCH", "/api/tasks/7", {"details": "x", "expected_revision": 0})[0], 409)
-        self.assertEqual(self.call("PATCH", "/api/tasks/7", {"title": "New title", "expected_revision": 0})[0], 409)
-        self.assertEqual(self.call("PATCH", "/api/tasks/7", {"notes": "fine", "expected_revision": 0})[0], 200)
-        doc = self.ticket(7)
-        self.assertEqual((doc["history"], doc["scope"], doc["title"]), ("free text log", "a string scope", "Graph task 7"))
+        for scope in ("a string scope", ["legacy scope"], 42):
+            with self.subTest(scope=scope):
+                self.write({**graph_ticket(7), "history": "free text log", "scope": scope})
+                self.assertEqual(self.call("PATCH", "/api/tasks/7", {"details": "x", "expected_revision": 0})[0], 409)
+                self.assertEqual(self.call("PATCH", "/api/tasks/7", {"title": "New title", "expected_revision": 0})[0], 409)
+                self.assertEqual(self.call("PATCH", "/api/tasks/7", {"notes": "fine", "expected_revision": 0})[0], 200)
+                doc = self.ticket(7)
+                self.assertEqual((doc["history"], doc["scope"], doc["title"]), ("free text log", scope, "Graph task 7"))
+                self.assertEqual(doc["authorization"], graph_ticket(7)["authorization"])
+                self.assertEqual(doc["board"]["notes"], "fine")
 
 
 class ManualCloseAndReopen(LifecycleFixture):
-    def test_mark_done_is_a_labelled_administrative_closure_leaving_gates_and_graph(self):
+    def test_every_manual_done_path_is_refused_and_writes_nothing(self):
         self.write(graph_ticket(7))
         graph = self.run_graph(7, finish_release=False)
-        # The blocking human release gate is recorded after the review passed.
         self.write(graph_ticket(7, authorization={"granted": True, "release_granted": False},
-                                blocker={"required_resolution": "Human release approval"},
-                                review={"status": "pending"}))
-        graph_bytes, before = graph.read_bytes(), self.ticket(7)
-        status, body = self.call("POST", "/api/tasks/7/done", {"expected_revision": 0, "note": "Shipped by hand"})
-        self.assertEqual(status, 200, body)
-        doc, card = self.ticket(7), body["card"]
-        self.assertEqual((doc["status"], doc["board"]["stage"], card["board"]["stage"]), ("DONE", "Done", "Done"))
-        closure = doc["lifecycle"]["closure"]
-        self.assertEqual((closure["kind"], closure["previous_status"], closure["note"]),
-                         ("manual", "IMPLEMENTING", "Shipped by hand"))
-        self.assertIn("administrative only", closure["label"])
-        self.assertIn("release", closure["label"])
-        for kept in ("authorization", "blocker", "review", "acceptance_criteria", "evidence_refs"):
-            self.assertEqual(doc[kept], before[kept], kept)
-        self.assertEqual(graph.read_bytes(), graph_bytes)  # the graph's release stays pending
-        self.assertEqual(json.loads(graph_bytes)["nodes"][-1]["state"], "pending")
-        self.assertEqual(doc["history"][-1]["action"], "manual_close")
-        self.assertEqual(card["board"]["gate"], "Human release approval")  # the gate still shows
-        self.assertEqual(self.call("POST", "/api/tasks/7/done", {"expected_revision": 1})[0], 409)
+                                blocker={"required_resolution": "Human release approval"}))
+        graph_bytes, raw = graph.read_bytes(), self.path(7).read_bytes()
+        board = store.Board(self.workflow, self.repo)
+        attempts = [
+            lambda: self.call("POST", "/api/tasks/7/done", {"expected_revision": 0, "note": "Shipped by hand"}),
+            lambda: self.call("PATCH", "/api/tasks/7", {"status": "DONE", "expected_revision": 0}),
+            lambda: self.call("PATCH", "/api/tasks/7", {"stage": "Done", "expected_revision": 0}),
+            lambda: board.close(7, expected_revision=0, actor="t", now="2026-10-01T00:00:00Z"),
+            lambda: board.update(7, {}, expected_revision=0, actor="t", now="2026-10-01T00:00:00Z", action="done"),
+            lambda: board.update(7, {"status": "DONE"}, expected_revision=0, actor="t", now="2026-10-01T00:00:00Z"),
+            lambda: board.update(7, {"status": store.CANCELLED}, expected_revision=0, actor="t",
+                                 now="2026-10-01T00:00:00Z"),
+        ]
+        for attempt in attempts:
+            try:
+                status, body = attempt()
+            except store.StoreError as exc:
+                status = exc.code
+            self.assertEqual(status, 409)
+            self.assertEqual(self.path(7).read_bytes(), raw)
+        self.assertEqual(graph.read_bytes(), graph_bytes)
+
+    def test_a_historical_manual_closure_stays_readable_and_unchanged(self):
+        self.write(graph_ticket(7, blocker={"required_resolution": "Human release approval"}))
+        self.close_historically(7, note="Shipped by hand")
+        raw = self.path(7).read_bytes()
+        card = self.board()[7]
+        self.assertEqual((card["status"], card["board"]["stage"], card["closure"]["kind"]), ("DONE", "Done", "manual"))
+        self.assertEqual(card["closure"]["note"], "Shipped by hand")
+        self.assertEqual(card["completion"]["label"], "Closed manually · Unverified")
+        self.assertEqual(self.path(7).read_bytes(), raw)  # reads never rewrite it
         status, body = self.call("PATCH", "/api/tasks/7", {"stage": "Next", "expected_revision": 1})
         self.assertEqual(status, 409)
         self.assertIn("Reopen", body["error"])
+        status, body = self.call("PATCH", "/api/tasks/7", {"status": "READY", "expected_revision": 1})
+        self.assertEqual(status, 409)
+        self.assertIn("only Reopen", body["error"])
+        self.assertEqual(self.path(7).read_bytes(), raw)
 
     def test_reopen_is_backlog_or_ready_without_any_grant(self):
         # Fixture task 3: DONE, not authorized -> BACKLOG.
@@ -258,15 +302,23 @@ class ManualCloseAndReopen(LifecycleFixture):
         self.assertEqual(self.call("POST", "/api/tasks/2/reopen", {"expected_revision": 0})[0], 409)
         self.assertEqual(self.call("POST", "/api/tasks/2/done", {"expected_revision": 0, "status": "DONE"})[0], 400)
 
-    def test_editor_status_done_and_back_persist_as_closure_and_reopen(self):
-        status, body = self.call("PATCH", "/api/tasks/2", {"status": "DONE", "stage": "Done", "expected_revision": 0})
-        self.assertEqual((status, body["card"]["closure"]["kind"]), (200, "manual"))
-        self.assertEqual(self.ticket(2)["history"][-1]["action"], "manual_close")
-        self.assertEqual(self.call("PATCH", "/api/tasks/2", {"status": "IMPLEMENTING", "expected_revision": 1})[0], 400)
-        status, body = self.call("PATCH", "/api/tasks/2", {"status": "READY", "stage": "In Progress",
-                                                           "expected_revision": 1})
-        self.assertEqual((status, body["card"]["status"], body["card"]["board"]["stage"]), (200, "READY", "In Progress"))
-        self.assertEqual(self.ticket(2)["history"][-1]["action"], "reopen")
+    def test_reopen_moves_done_to_todo_keeping_history_and_launches_nothing(self):
+        self.write({**graph_ticket(8, status="DONE"), "board": {"stage": "Done", "revision": 4, "archived": True}})
+        self.close_historically(2)
+        before = self.ticket(2)
+        for task_id, revision in ((2, 1), (8, 4)):
+            status, body = self.call("POST", f"/api/tasks/{task_id}/reopen", {"expected_revision": revision})
+            self.assertEqual((status, body["card"]["board"]["stage"]), (200, "Next"))
+        doc = self.ticket(2)
+        self.assertEqual(doc["history"][:-1], before["history"])
+        self.assertEqual(doc["history"][-1]["changes"]["closure"]["from"]["kind"], "manual")
+        self.assertFalse((self.workflow / "executions").exists())  # no ledger, claim or dispatch
+        # Reopening an archived Done makes it visible in To Do again; the archive is not hidden history.
+        reopened = self.ticket(8)
+        self.assertEqual((reopened["board"]["archived"], reopened["board"]["stage"]), (False, "Next"))
+        self.assertIn("archived", reopened["history"][-1]["board_fields"])  # the visibility change is audited
+        self.assertIn("closure", reopened["history"][-1]["changes"])  # the closure moves into history
+        self.assertFalse(self.board()[8]["board"]["archived"])
 
     def test_lane_never_contradicts_the_canonical_status(self):
         self.write({**graph_ticket(11, status="DONE"), "board": {"stage": "Next", "revision": 2}})
@@ -281,8 +333,11 @@ class ManualCloseAndReopen(LifecycleFixture):
             created = self.call("POST", "/api/tasks", {"title": "No execution", "details": "d"})[1]["allocated_id"]
             self.assertEqual(self.call("PATCH", f"/api/tasks/{created}", {"title": "Still none", "status": "READY",
                                                                            "expected_revision": 1})[0], 200)
-            self.assertEqual(self.call("POST", f"/api/tasks/{created}/done", {"expected_revision": 2})[0], 200)
-            self.assertEqual(self.call("POST", f"/api/tasks/{created}/reopen", {"expected_revision": 3})[0], 200)
+            self.assertEqual(self.call("POST", f"/api/tasks/{created}/done", {"expected_revision": 2})[0], 409)
+            self.assertEqual(self.call("POST", f"/api/tasks/{created}/cancel",
+                                       {"request_id": "cancel-0000000001", "expected_revision": 2})[0], 200)
+            # The request (revision 3) and the final cancellation (revision 4) are both written; Reopen launches nothing.
+            self.assertEqual(self.call("POST", f"/api/tasks/{created}/reopen", {"expected_revision": 4})[0], 200)
             self.board()
         refused.assert_not_called()
 
@@ -342,7 +397,14 @@ class AutomaticCompletion(LifecycleFixture):
                 self.assertFalse(cards[task_id]["auto_done"]["eligible"])
                 self.assertTrue(any(reason in r for r in cards[task_id]["auto_done"]["reasons"]),
                                 cards[task_id]["auto_done"]["reasons"])
-                self.assertNotIn("history", self.ticket(task_id))
+                doc = self.ticket(task_id)
+                if task_id == 22:  # only a passed workflow awaiting its release gate is offered, and the offer is all that happened
+                    self.assertEqual([(row["action"], row["via"], row["request"]["state"]) for row in doc["history"]],
+                                     [("approval_request", "final_review_sync", "pending")])
+                    self.assertEqual(doc["status"], "IMPLEMENTING")
+                    self.assertNotIn("approvals", doc)
+                else:
+                    self.assertNotIn("history", doc)
 
     def test_moving_a_card_is_never_review_or_approval(self):
         self.write(graph_ticket(33))
@@ -356,7 +418,7 @@ class AutomaticCompletion(LifecycleFixture):
     def test_manual_closure_is_never_reopened_by_sync(self):
         self.write(graph_ticket(34))
         self.run_graph(34, finish_release=False)
-        self.call("POST", "/api/tasks/34/done", {"expected_revision": 0})
+        self.close_historically(34)
         gstore = self.graphs()
         gstore.transition("34", "start", "release")
         gstore.transition("34", "complete", "release", evidence=["ev/release.md"])
@@ -481,61 +543,46 @@ class LifecyclePage(LifecycleFixture):
                 "/api/board": {"body": self.call("GET", "/api/board")[1]},
                 "/api/quota": {"body": {"ok": True, "providers": {}}}}
 
-    def test_cards_offer_add_task_mark_done_and_reopen(self):
+    def test_cards_offer_exact_actions_per_stage_and_reopen_goes_to_todo(self):
         self.call("POST", "/api/tasks", {"title": "Manual page task", "details": "Canonical details"})
         responses = self.real()
-        done = self.call("POST", "/api/tasks/5/done", {"expected_revision": 1})[1]
-        responses["/api/tasks/5/done"] = {"body": done}
+        responses["/api/tasks/3/reopen"] = {"body": self.call("POST", "/api/tasks/3/reopen",
+                                                              {"expected_revision": 0})[1]}
         shots = self.page("#kanban", responses, [{"snapshot": "before"},
-                                                 {"click": '#lanes .card[data-id="5"] .lifecycle'},
+                                                 {"click": '#lanes .card[data-id="3"] .reopen'},
                                                  {"snapshot": "after"}])
         before, after = shots["before"]["kanban"], shots["after"]["kanban"]
-        self.assertEqual(before["addTask"], {"text": "Add task", "disabled": False})
-        self.assertEqual(before["lifecycle"], {"1": "Reopen", "2": "Mark Done", "3": "Reopen", "4": "Reopen",
-                                               "5": "Mark Done"})
-        self.assertEqual(before["lanes"]["5"], "Next")
-        self.assertEqual(shots["after"]["requests"], [{"path": "/api/tasks/5/done", "method": "POST",
-                                                       "body": {"expected_revision": 1}}])
-        self.assertEqual((after["lifecycle"]["5"], after["lanes"]["5"]), ("Reopen", "Done"))
-        self.assertIn("Closed manually · Unverified", after["flags"]["5"])
-        self.assertIn("Manual closure: administrative only", after["flagTitles"]["5"]["Closed manually · Unverified"])
-        self.assertIn("marked Done: manual closure only", shots["after"]["status"]["text"])
+        self.assertEqual(before["addTask"], {"text": None, "disabled": None})  # agent intake owns creation
+        done = ["Inspect", "Reopen", "Archive"]
+        self.assertEqual(before["actions"], {"1": done, "2": ["Inspect", "Cancel"], "3": done, "4": done,
+                                             "5": ["Start", "Queue", "Inspect", "Cancel"]})
+        self.assertTrue(before["footer"])
+        self.assertEqual((before["edit"], before["move"]), (0, 0))
+        self.assertNotIn("Mark Done", json.dumps(before))
+        self.assertEqual(shots["after"]["requests"], [{"path": "/api/tasks/3/reopen", "method": "POST",
+                                                       "body": {"expected_revision": 0}}])
+        self.assertEqual((after["lanes"]["3"], after["actions"]["3"]), ("Next", ["Start", "Queue", "Inspect", "Cancel"]))
+        self.assertIn("reopened in To Do", shots["after"]["status"]["text"])
+        self.assertIn("nothing was started", shots["after"]["status"]["text"])
 
-    def test_move_to_done_is_mark_done_and_editor_sends_only_changed_canonical_fields(self):
-        self.call("POST", "/api/tasks", {"title": "Editor task", "details": "Keep these details"})
-        responses = self.real()
-        responses["/api/tasks/5"] = {"body": self.call("PATCH", "/api/tasks/5",
-                                                       {"title": "Edited title", "expected_revision": 1})[1]}
-        select = '#lanes .card[data-id="2"] .move-select'
-        shots = self.page("#kanban", responses, [
-            {"eval": f"const s = document.querySelector('{select}'); s.value = 'Done';"
-                     "s.dispatchEvent(new Event('change'))"},
-            {"snapshot": "moved"},
-            {"click": '#lanes .card[data-id="5"] .edit'}, {"snapshot": "editor"},
-            {"eval": "const f = document.getElementById('f-status'); f.value = 'DONE';"
-                     "f.dispatchEvent(new Event('change'))"}, {"snapshot": "synced"},
-            {"eval": "const g = document.getElementById('f-status'); g.value = 'BACKLOG';"
-                     "g.dispatchEvent(new Event('change')); document.getElementById('f-title').value = 'Edited title'"},
-            {"click": "#editor-save"}, {"snapshot": "saved"}])
-        # Choosing Done in Move is Mark Done (the canned answer is missing, so it fails visibly, unchanged).
-        self.assertEqual(shots["moved"]["requests"][0]["path"], "/api/tasks/2/done")
-        editor = shots["editor"]["editor"]
-        self.assertEqual((editor["open"], editor["status"], editor["details"]), (True, "BACKLOG", "Keep these details"))
-        self.assertEqual(editor["statusOptions"], ["BACKLOG", "READY", "INVESTIGATING", "IMPLEMENTING", "REVIEW",
-                                                   "BLOCKED", "DONE"])
-        self.assertEqual(shots["synced"]["editor"]["stage"], "Done")
-        patch = shots["saved"]["requests"][-1]
-        self.assertEqual((patch["path"], patch["method"]), ("/api/tasks/5", "PATCH"))
-        self.assertEqual(patch["body"]["title"], "Edited title")
-        self.assertNotIn("details", patch["body"])
-        self.assertNotIn("status", patch["body"])
-        self.assertEqual(patch["body"]["stage"], "Next")
-        self.assertFalse(shots["saved"]["editor"]["open"])
+    def test_no_card_editor_and_add_task_creates_only_backlog(self):
+        # Creation moved to agent intake; board preparation edits existing cards.
+        before = self.page("#kanban", self.real(), [{"snapshot": "board"}])["board"]
+        self.assertEqual((before["kanban"]["edit"], before["kanban"]["move"]), (0, 0))
+        self.assertEqual(before["kanban"]["addTask"], {"text": None, "disabled": None})
+        self.assertEqual(before["requests"], [])
+        status, created = self.call("POST", "/api/tasks", {"title": "Agent intake", "details": "Stated scope"})
+        self.assertEqual(status, 201, created)
+        ticket = self.ticket(created["allocated_id"])
+        self.assertEqual(ticket["status"], "BACKLOG")
+        self.assertFalse(ticket["authorization"]["granted"])
+        self.assertNotIn("approval_requests", ticket)
+        self.assertFalse(self.workflow.joinpath("executions", str(ticket["id"]) + ".json").exists())
 
     def test_inspect_without_runs_shows_the_canonical_record(self):
         self.call("POST", "/api/tasks", {"title": "Inspect me", "details": "Stored details"})
         self.call("PATCH", "/api/tasks/5", {"title": "Inspect me now", "expected_revision": 1})
-        self.call("POST", "/api/tasks/5/done", {"expected_revision": 2})
+        self.close_historically(5)
         text = self.page("#inspect/5", self.real(), [{"snapshot": "s"}])["s"]["inspect"]
         for expected in ("Task #5 — Inspect me now", "No runs recorded for this task yet.", "StatusDONE",
                          "DetailsStored details", "Manual closure: administrative only", "Original titleInspect me",
@@ -545,3 +592,96 @@ class LifecyclePage(LifecycleFixture):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DirectReportedCloseout(LifecycleFixture):
+    def prepared(self, *, human=False, review='pass', finished=True):
+        self.write(graph_ticket(90, status='READY', authorization={'granted': True},
+                                board={'revision':1,'stage':'In Progress'},
+                                release_required=True if human else None))
+        path=self.run_graph(90, review=review, finish_release=finished)
+        graph=json.loads(path.read_text());ticket=self.ticket(90)
+        ticket['lifecycle']={'suppressed_cycle':store.finished_cycle(graph)}
+        ticket['history']=[{'action':'reopen','at':'2026-11-01T00:00:00Z','by':'fixture','revision':1}]
+        self.write(ticket)
+        return path
+
+    def test_explicit_direct_completion_does_not_need_another_graph_cycle_or_undeclared_release(self):
+        path=self.prepared();graph_before=path.read_bytes()
+        board=store.Board(self.workflow,self.repo)
+        self.assertFalse(board.sync_completion(90,now='2026-11-08T00:00:00Z'))
+        self.assertEqual(self.ticket(90)['status'],'READY')
+        status,result=self.call('POST','/api/tasks/90/complete',dict(expected_revision=1,note='Direct work verified; local commit recorded.'))
+        self.assertEqual(status,200,result)
+        self.assertEqual(result['card']['status'],'DONE')
+        self.assertEqual(result['card']['completion']['label'],'Completed by Codex')
+        self.assertFalse(result['card']['completion']['verified'])
+        self.assertEqual(result['card']['completion']['pending_authorization'],[])
+        self.assertNotIn('release_granted',self.ticket(90)['authorization'])
+        self.assertEqual(path.read_bytes(),graph_before)
+        self.assertEqual(self.ticket(90)['history'][0]['action'],'reopen')
+        self.assertEqual(self.ticket(90)['history'][-1]['action'],'codex_complete')
+        # Repeating completion never creates a second closure.
+        revision=self.ticket(90)['board']['revision']
+        self.assertEqual(self.call('POST','/api/tasks/90/complete',dict(expected_revision=revision,note='Already recorded.'))[0],200)
+        self.assertEqual(self.ticket(90)['board']['revision'],revision)
+
+    def test_explicit_human_gate_is_not_bypassed(self):
+        self.prepared(human=True)
+        status,result=self.call('POST','/api/tasks/90/complete',dict(expected_revision=1,note='Direct work verified.'))
+        self.assertEqual(status,409,result)
+        self.assertIn('release approval',result['error'])
+        self.assertEqual(self.ticket(90)['status'],'READY')
+
+    def test_failed_or_unfinished_work_and_pending_decisions_still_block(self):
+        self.prepared(review='fail',finished=False)
+        status,result=self.call('POST','/api/tasks/90/complete',dict(expected_revision=1,note='Cannot override failed review.'))
+        self.assertEqual(status,409,result)
+        self.assertIn('no review recorded as pass',result['error'])
+        # Use a separate valid task with a genuinely pending commit request.
+        self.write(graph_ticket(91,status='READY',authorization={'granted':True}))
+        self.run_graph(91)
+        status,offer=self.call('POST','/api/tasks/91/approval/request',dict(action='commit',summary='Pending decision'))
+        self.assertIn(status,(200,201),offer)
+        rev=self.ticket(91)['board']['revision']
+        status,result=self.call('POST','/api/tasks/91/complete',dict(expected_revision=rev,note='Cannot override pending consent.'))
+        self.assertEqual(status,409,result)
+        self.assertIn('human approval requests remain unresolved',result['error'])
+
+
+class UnusedExecutionOfferCloseout(LifecycleFixture):
+    def prepared(self, *, request_action='task_execute', decision='pending', human=False):
+        request = {'id': '90-' + request_action + '-1', 'action': request_action,
+                   'gate_id': request_action, 'state': decision, 'summary': 'Historical offer'}
+        self.write(graph_ticket(90, status='BACKLOG', authorization={'granted':False},
+                               board={'revision':1,'stage':'In Progress'}, release_required=human,
+                               approval_requests=[request]))
+        return request
+
+    def complete(self):
+        return self.call('POST','/api/tasks/90/complete',dict(expected_revision=1,note='Direct work verified.'))
+
+    def test_unused_execution_offer_does_not_require_another_approval(self):
+        for state in ('pending','declined','changes_requested'):
+            with self.subTest(state=state):
+                request=self.prepared(decision=state)
+                status,result=self.complete()
+                self.assertEqual(status,200,result)
+                self.assertEqual(result['card']['status'],'DONE')
+                self.assertEqual(self.ticket(90)['approval_requests'],[request])
+                self.assertFalse(self.ticket(90)['authorization']['granted'])
+
+    def test_explicit_acceptance_and_commit_requests_remain_gates(self):
+        self.prepared(human=True)
+        self.assertEqual(self.complete()[0],409)
+        self.prepared(request_action='commit')
+        self.assertEqual(self.complete()[0],409)
+
+    def test_active_execution_is_not_treated_as_unused(self):
+        self.prepared()
+        from harmony import task_execution as te
+        ledger=te.Ledger(self.workflow,90)
+        data=ledger.load();data['active']={'workflow_id':'90-w1','state':'launching'};ledger.write(data)
+        status,result=self.complete()
+        self.assertEqual(status,409,result)
+        self.assertNotEqual(self.ticket(90)['status'],'DONE')

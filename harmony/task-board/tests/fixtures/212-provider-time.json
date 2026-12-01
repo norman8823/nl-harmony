@@ -1,0 +1,19 @@
+{
+  "title": "DI-10: Version source-faithful outcome and servicing classifications",
+  "source_run": "212-w1-correct-3-adad81e0",
+  "scope": "Separate raw payment/defeasance/workout codes from derived credit status, resolution and active-servicing state.",
+  "diagnosis": {
+    "class": "scope_permission_decision",
+    "reason": "Remaining provider allowance (~9.6 of 35 min) cannot cover coordinated correction of six open findings (AC2, AC3 x2, AC4, AC5, AC6) across ~14 allowlisted backend/frontend/test files; previous correction runs 212-w1-correct-1-7a4d7dc3 and 212-w1-correct-2-171860a8 stopped for the same reason, and a partial edit would leave inconsistent classifications that fail canonical validation.",
+    "decision_needed": "Human decision to approve an additional provider budget for 212-w1 sized for a full six-finding correction (realistically 60+ minutes), or to split the findings into separately budgeted correction cycles (e.g. AC6+AC2 version-gated legends/defeasance consumers; AC4+AC3 outcome/servicing states and guarded-insert evidence; AC5 API metadata and predicate reconciliation).",
+    "evidence": [
+      "partial-edit.txt"
+    ]
+  },
+  "partial_edit": "            raw_payment_status_code=self._get_text(el, \"paymentStatusLoanCode\"),\n",
+  "wall_ms": {
+    "writer": 114529,
+    "reviewer": 97251,
+    "correction": 19729
+  }
+}

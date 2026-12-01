@@ -1,0 +1,891 @@
+# Lessons learned
+
+Follow the authoritative [durable-lesson contract and entry template in
+AGENTS.md](../AGENTS.md#durable-lessons-at-wrap). Retrieve only applicable entries.
+Existing entries below retain their original structure and provenance; add a
+stable ID and the compact fields when next substantively updating a relevant
+lesson, without migrating or reinterpreting the historical collection.
+
+### LL-0001 — Resolve wrap delivery authority before partial delivery
+Task/date: #185 / #186; 2026-11-15.
+Layer(s): primary authorization; contributing context.
+Status: confirmed (observed behavior); original user intent remained uncertain.
+- What happened: An earlier task prohibited push. The later “run wrap then commit”
+  was interpreted as lifting only commit permission, although default `$wrap`
+  includes push and draft PR creation. Commit `b9aead3` was saved locally without
+  attempting those steps. The user inspected the rule and explicitly authorized
+  full delivery, overriding the earlier no-push restriction.
+- Failed invariant: Resolve the current delivery scope before acting; every omitted
+  wrap step must have a stated restriction or demonstrated blocker.
+- Detection gap: The earlier restriction and newer skill invocation were not
+  reconciled explicitly. Lack of authorization was asserted without distinguishing
+  that interpretation from an actual push/PR failure.
+- Prevention principle: This was a local scope-reconciliation failure. At the
+  authorization layer, reconcile current user instructions, remaining task-specific
+  limits and the selected wrap mode. Default wrap includes scoped commit, normal
+  feature push and draft PR; extra emphasis alone does not select local-only.
+  Explicit user restrictions still win; clarify a material unresolved conflict
+  before delivering a partial wrap. Merge and public release stay separate.
+- Correction and verification: The user explicitly resolved the conflict. This
+  wrap checks the private destination and records delivery in
+  `.workflow/evidence/task-186/wrap-delivery.json`; prior observed behavior is in
+  `.workflow/evidence/task-185/wrap-delivery.md`.
+- Limits / unresolved questions: The original ambiguous wording does not establish
+  intent retrospectively. This rule does not waive content, identity or review gates.
+- Related lessons / recurrence history: First recorded occurrence; no equivalent
+  delivery-scope lesson was found in the existing entries.
+
+### LL-0002 — A failed validation command must block the commit command
+Task/date: #185 / #186; 2026-11-15.
+Layer(s): primary orchestrator; contributing evaluation.
+Status: confirmed.
+- What happened: A credential scan matched redaction-pattern/private-key-header
+  fixtures and raised an assertion. The shell continued to the following commit
+  command, creating authorized commit `b9aead3`. Postcommit checks verified the
+  intended scope, bytes and absence of recognized real credential material.
+- Failed invariant: A commit command must not execute unless all required
+  precommit checks have succeeded.
+- Detection gap: Header-only matching produced a false positive, and command
+  sequencing lacked an explicit failure dependency. The scanner's failure was
+  visible but did not control the subsequent command.
+- Prevention principle: This was a local command-orchestration defect. In the wrap
+  runner, make validation and commit dependent checked operations; use checked
+  subprocess calls or appropriate shell failure propagation. Distinguish synthetic
+  fixtures from real credentials without suppressing genuine findings.
+- Correction and verification: #185 postcommit proof is retained in
+  `.workflow/evidence/task-185/wrap-commit-verification.json`. The current wrap
+  invokes commit only after checked scope, content and whitespace validation;
+  its receipt is `.workflow/evidence/task-186/wrap-delivery.json`.
+- Limits / unresolved questions: No shared runner was changed. This incident does
+  not prove a credential leak, and heuristic scanning is not exhaustive assurance.
+- Related lessons / recurrence history: First recorded occurrence; separate from
+  LL-0001 because process failure propagation differs from consent interpretation.
+
+## Consent must reach an effective, recoverable budget transition
+
+**Incident and cause:** EXAMPLE #134 retained an explicit five-minute extension, but the
+stopped-workflow offer returned its original 20-minute terms before considering
+the increment. Recording the instruction alone did not bind an effective grant.
+
+**General rule:** When approval and activation are separate, reconcile an approved
+increment by a stable decision identity through an idempotent, recoverable
+transition. Preserve the original terms and accounting epoch; do not reset usage
+or infer consent from an offer argument.
+
+Runtime upgrades must retain the command contract of an existing claim or matching
+pending offer. Re-deriving that operation as a new offer can falsely make unchanged
+Continue or an approved supplement stale. Superseded or changed-scope offers do
+not pin a future workflow to the old contract.
+
+**Preservation:** Shared `harmony/task_budget.py` authorization/activation uses the
+existing execution ledger, budget grants and worker locks. Regression coverage in
+`harmony/task-board/tests/test_budget_extension.py` exercises interrupted and
+concurrent requests, stale offers, Stop, original authority and accounting.
+Task #166 adds old-contract Continue/extension migration regressions and matching
+versus declined/changed-scope offer tests.
+
+**Evidence and limits:** Task #165 evidence lives under
+`.workflow/evidence/task-165/`; EXAMPLE #134 is the live regression case. Focused tests
+use isolated ledgers and simulated providers. Live verification and independent
+review results are recorded in that task’s checkpoint; this incident does not
+establish that every future authorization transition is correct.
+
+### LL-0018 — Keep live board read failures recoverable
+Task/date: Harmony #164; live reload occurrences in #224 and #225, 2026-11-24.
+Layer(s): primary orchestrator; contributing evaluation. Cause of slow board reads unknown.
+Status: confirmed for the refresh failure and observed recovery.
+- What happened: In #164, a tracked read failure stopped polling. After a
+  reconnect, Inspect could also reuse an unchanged-content key while a dependency
+  remained stale. In #224 and #225, an updated Companion could answer queue reads
+  while its full board initially failed to load. In #225, one full board response
+  took 38 seconds, beyond the browser's 30-second deadline. The view recovered
+  and showed the revised queue and To Do card.
+- Failed invariant: A failed read must leave later polls and manual retry able to
+  update the view. The normal read deadline can still be exceeded on the live board.
+- Detection gap: Existing recovery tests cover an outage and foreground refresh.
+  They do not characterize the live board's response time after a restart.
+- Prevention principle: Keep bounded reads recoverable and cache only complete
+  Inspect results. When checking a live UI, verify the view after recovery as well
+  as the canonical read, since a responsive queue endpoint alone says little about
+  the full-board response.
+- Correction and verification: The existing refresh loop keeps polling with
+  bounded reads and one active refresh. Tests in `test_kanban_live_refresh.py`
+  and `test_toolbar_refresh.py` cover recovery and retained reader state. Evidence
+  in `.workflow/evidence/task-164/` records eight passing focused tests and recovery
+  from an eight-second outage. `.workflow/evidence/task-225/result.md` records the
+  slow reload and correct live projection. No latency correction was made in #225.
+- Limits / unresolved questions: Hidden-tab suspension was not verified in #164.
+  Two unrelated toolbar failures reproduced before that repair. The cause and
+  frequency of the slow full-board reads remain unknown.
+- Related lessons / recurrence history: LL-0008 covers the board's projection of
+  queue and preparation state. This entry retains #164's original refresh lesson.
+
+### LL-0003 — Verify native worker prerequisites before paid implementation
+Task/date: #134/#150/#166; recurrence #195, 2026-11-16; recorded 2026-11-17;
+calculator preparation recurrence (isolated task #1), 2026-11-20.
+Layer(s): primary evaluation; contributing context and model preparation.
+Status: confirmed for the retained incidents.
+- What happened: Earlier workers lacked readable checkpoints, safe imports or
+  disposable databases. In #195, static readiness and authentication passed for a
+  non-Git arithmetic fixture; Claude fixed it and canonical tests passed, but
+  Codex refused review because the directory was not a Git worktree. The same
+  missing prerequisite made checkout fingerprinting unavailable. Zero retries
+  correctly stopped the attempt; no trust bypass or ledger repair was used.
+  The calculator setup review found that installed jsdom and successful Python
+  discovery could still hide a missing or malformed JavaScript harness: discovery
+  captured its probe failure without raising. A configuration created during the
+  dependency install could also differ from the profile checked before it.
+- Failed invariant: Before paid implementation, establish the actual native
+  client's required environment and evidence identity, not just binaries/files.
+- Detection gap: Existing access/import receipts did not test the reviewer's Git
+  prerequisite. Synthetic fixtures also initially omitted canonical ledger and
+  attempt fields; those harness errors were retained and corrected separately.
+- Prevention principle: Preflight every role's documented prerequisites, working
+  directory, fixture shape and fingerprint. Keep fixture/environment recovery
+  separate from code correction. Disclose checks that cannot be completed without
+  a model call; never substitute production or require unfinished assertions pass.
+- Correction and verification: Existing `harmony/worker_readiness.py`, versioned
+  offers, shared environment recovery and `test_worker_readiness.py` preserve
+  access/import safeguards. #195's separately approved fresh Git fixture had a
+  baseline commit, stable fingerprint and control logs outside the worktree;
+  canonical five tests, actual Codex review and automatic completion passed.
+  Native Git-prerequisite enforcement was not added to Harmony readiness.
+  The separate calculator seed now runs its actual DOM harness's import-only probe,
+  checks the final local profile before reporting setup success, and installs dev
+  dependencies explicitly. Broken-harness and concurrent-profile checks refused
+  without overwriting task history or the competing profile. The unimplemented
+  calculator still produced four expected application failures; import readiness
+  did not require them to pass. Evidence: `.workflow/evidence/task-1/calculator-setup-receipt.json`.
+- Limits / unresolved questions: Dependency detection remains bounded; dynamic
+  dependencies need declarations. One successful provider pair does not prove all
+  CLI environments. Native permissions are broader than an exclusive filesystem
+  jail; #195 disclosed this and obtained explicit acceptance before execution.
+- Related lessons / recurrence history: This updates the legacy worker-access
+  lesson rather than creating a second preflight rule. Earlier #166 collection
+  shortcuts (side-effect-free assumptions and broad import-error waivers) were
+  rejected; network-disabled/read-only import checks and actual worker receipts
+  remain required. #167's earlier arithmetic acceptance remains independent
+  evidence. See `.workflow/evidence/task-166/`, its `acceptance/`, and
+  `.workflow/evidence/task-195/provider-smoke/REPORT.md`,
+  `.workflow/evidence/task-195/smoke2-preparation/REPORT.md` and
+  `.workflow/evidence/task-195/smoke2-execution/REPORT.md`.
+
+### LL-0004 — Keep current verification, historical evidence and reported claims distinct
+Task/date: #163/#166/#167/#171/#185; recurrence #195, 2026-11-16;
+recorded 2026-11-17; first-run recovery recurrence, 2026-11-20;
+issue #49/task #4 fixture-evidence recurrence, 2026-11-21.
+Layer(s): primary evaluation; contributing orchestrator (presentation), context;
+model (issue #49 fixture implementation and review assumptions).
+Status: confirmed for the recorded projection failures and issue #49 fixture-protocol gap.
+- What happened: Earlier reports confused completion prose, captured checks,
+  referenced files and historical snapshots. #195 then lost a recorded historical
+  PASS in the summary: current-scope `verification.independent_review` was null,
+  so the UI overwrote the retained prior-definition review with null. The actual
+  sixth live check caught this despite portable tests passing.
+  The first-run recovery investigation later found that a passing readiness test
+  supplied configuration in memory and patched the stage directly; it did not
+  exercise the missing Settings control or the path from the visible board.
+  In issue #49, fixture runtime handlers reversed URL-to-source mappings. The
+  production verifier accepted runtime-reported hashes and real Chrome, while
+  direct served-byte hashes were null. Reports and independent review described
+  stronger exact-byte evidence than those receipts contained. A pre-PR field
+  audit exposed this; adding non-null URL/hash assertions failed before repair.
+- Failed invariant: Preserve historical verdicts and their scope without treating
+  them, availability references or completion prose as current acceptance.
+  A claimed direct-byte comparison requires a non-null fetched hash matching
+  the reviewed bytes, not merely an aggregate `verified` state.
+- Detection gap: Existing report tests did not compose an absent current review
+  with recorded prior-definition history. Receipt parsing had previously also
+  depended incorrectly on a presentation-size limit; metadata shape and owning
+  project lookup were separate earlier gaps.
+  Seven DOM cases were also skipped in the operator's run. Running them with
+  jsdom established their own behavior, but only a composed DOM/HTTP test exposed
+  the missing controls and unsolicited hidden-board previews.
+  Issue #49 asserted aggregate verification and path coverage, but not the
+  fetched-hash fields. Earlier historical-scope prevention did not validate this
+  protocol seam; the review repeated the same assumption.
+- Prevention principle: Project canonical current state separately from history;
+  label evidence availability and reported checks explicitly. Include coordinator
+  validation as well as provider commands. In presentation, retain the newest
+  recorded prior-definition verdict with an explicit current-unreviewed qualifier;
+  never infer current PASS from historical PASS or hide historical FAIL.
+  At fixture protocol boundaries, assert the evidence fields needed by the
+  claim and use a negative control whose runtime advertises current hashes but
+  whose HTTP route serves stale bytes.
+- Correction and verification: `execution_report.py` preserves current-cycle and
+  runtime rules; the #195 `app.js` fallback changes presentation only. Five new
+  focused methods cover PASS/FAIL/other verdicts, current precedence, empty history
+  and unknown/unverified applicability. Focused 21 and public 30 tests passed;
+  six exact live checks passed, including download and protected-state assertions.
+  The exact previously failing live assertion was retained.
+  `test_first_run_ui.py` now drives the served interface through real loopback
+  HTTP to a pending offer. `test_first_run_setup.py` retains the calculator's
+  browser/delivery evidence gaps after a bare command is configured.
+  Issue #49 handlers now advertise URL → source path and require non-null,
+  matching fetched/reviewed/runtime hashes for each changed static asset. A
+  stale-HTTP control must hold checkpoint/successor work until Companion
+  verification succeeds. Before/after logs and the corrected baseline replay
+  are tracked in `docs/issue-49-validation.md`; old receipts are preserved and
+  their stronger earlier descriptions explicitly qualified in LL-0011.
+- Limits / unresolved questions: These projection/fixture corrections change no
+  approval, completion or applicability semantics; issue #49's lifecycle changes
+  are recorded separately in LL-0011. Existing histories were not rewritten. Reviewers cannot attest to
+  automatic closure/accounting that occurs after their verdict; #195's coordinator
+  separately verified final ledger settlement. These checks do not certify a
+  future changed release snapshot; see LL-0005.
+  The 2026-11-20 flow fixtures simulate provider prerequisites. Their success is
+  neither visual-layout proof nor proof of the Mac-only calculator's execution.
+- Related lessons / recurrence history: Retains the legacy reported-versus-captured
+  rule. #167 coordinator tests counted without duplicate provider commands. #166's
+  lost offer response required reconciliation of the same request (not assuming
+  failure); catalogue scans shared one bounded snapshot without stale assignment
+  caching. #171's public JavaScript/HTML mismatch and #185's metadata/reference
+  fixes remain evidence, not universal attestations. Preservation includes
+  `tests/test_execution_report.py`, `test_inspect_readability.py`, bounded worker
+  receipt parsing and `.workflow/evidence/task-166/` and `.workflow/evidence/task-185/` plus
+  `.workflow/evidence/task-195/repair/`.
+
+### LL-0008 — Keep preparation states separate from execution
+Task/date: #169; first-run recovery recurrence, 2026-11-20.
+Layer(s): primary orchestrator; contributing evaluation.
+Status: confirmed.
+- What happened: Preparing 16 EXAMPLE cards added unreviewed definitions without
+  changing their To Do stages, but the UI promoted them into Execution queue and
+  requested run previews. In the first-run recurrence, a complete definition with
+  missing project validation was similarly promoted, hiding its useful Inspect
+  path behind a failed preview. Hidden Kanban rerenders also requested previews
+  while the user was repairing setup in Inspect.
+- Failed invariant: A preparation requirement must retain an actionable path to
+  preparation; rendering a hidden view must not request execution previews.
+- Detection gap: The earlier fix covered unreviewed definitions, not complete
+  definitions with known missing configuration. Direct readiness tests bypassed
+  the visible board and actual Settings writes.
+- Prevention principle: Classify intake, preparation and pending execution from
+  their own facts. Preserve real pending approvals, retain Inspect for unconfigured
+  cards, and request previews only when the relevant view is visible.
+- Correction and verification: `awaitingManagedApproval` retains its draft guard
+  and now excludes known unconfigured projects without an actual pending request.
+  `managedCardReview` defers hidden-view previews. `test_kanban_intake.py` retains
+  its original coverage; `test_first_run_ui.py` starts at the real Blocked card,
+  follows Inspect and Settings, and asserts the exact authorized HTTP writes.
+- Limits / unresolved questions: Definition preparation and command selection do
+  not supply browser evidence, fixtures, execution approval or implementation.
+  The new DOM tests do not establish pixel layout or actual provider success.
+- Related lessons / recurrence history: Assigns an ID to the prior "Definition
+  drafts belong to intake, not execution" lesson, preserving its original
+  `.workflow/evidence/task-169/` evidence (34 intake checks and 16 live cards).
+  See LL-0004 for the limits of passing readiness tests.
+
+Recurrence, Harmony #224 / EXAMPLE #204, #207, #212 and #223, 2026-11-24.
+The four approval cards appeared under Execution queue, and moving them out of
+To Do had removed their only Queue control. The live queue had no entries. The
+rendering path must offer staged placement for a runnable approval card that
+lacks queue membership. Earlier tests started with queue entries already present
+and checked the approval button label alone. The staged approval description now
+also explains the separate Start action. The board DOM regression tests placement
+from an approval card using the whole-board response. The four live placements
+and the preserved #204 approval were checked against Companion's persisted queue
+and ticket records. See `.workflow/evidence/task-224/result.md` and LL-0017.
+
+Recurrence, Harmony #225 / EXAMPLE #223, 2026-11-24. After the queue recorded
+#223's removal, the board immediately showed it as an approval candidate in the
+same panel and counted four members instead of three. #224 restored queue access
+without checking the inverse transition. The panel now uses persisted waiting
+entries and the current queued workflow. Nonmember reviews stay on the Kanban
+card. The regression follows Remove through refresh and compares all four
+tickets. Live Companion reproduced the original mismatch and showed the correct
+projection after the update, with the three approvals and #223's deferred
+decision preserved. See `.workflow/evidence/task-225/result.md`.
+
+## Interactive observations are not managed-worker outcomes
+
+**Incident and cause:** A direct-Claude hook created generic session-named cards.
+Their observational usage records omitted managed model/CLI outcomes, leaving card
+cancellation pending forever under managed-run settlement rules.
+
+**General rule:** Intake identifies a problem, not a session. Cancelling passive
+tracking detaches observation of an independent CLI; it must not invent its exit,
+kill it, or weaken the evidence required for a managed worker.
+
+**Preservation:** The hook refuses unlinked fallback creation and ignores cancelled
+cards. Cancellation explicitly records interactive detachment, while managed attempt
+IDs and worker locks retain their proof barriers. Focused tests cover later hooks,
+historical records, managed exclusion and explicit task selection.
+
+**Evidence and limits:** `.workflow/evidence/task-171/` records 11 focused passes and
+actual cancellation/archive of 130/170 with identical telemetry hashes. Eighteen
+broader cancellation error subcases reproduce on the prior runtime; this is not a
+clean whole-suite claim or an assertion that either Claude process exited.
+
+### LL-0005 — Verify the exact public projection and every test process's origin
+Task/date: #188/#189/#195, 2026-11-16; recorded 2026-11-17.
+Recurrence: calculator development #4 / issue #49, 2026-11-20–21.
+Layer(s): primary evaluation; contributing context.
+Status: confirmed.
+- What happened: The cutter substituted `release/README.public.md`; that template
+  omitted established intake instructions even though the private README contract
+  passed. A complete cutter stopped in CLI tests. Public-only documentation fixed
+  the gap. An extra provenance harness then failed two subprocess tests because
+  its in-process import path was not inherited as PYTHONPATH by child processes.
+- Local delivery recurrence (#233/#212, 2026-11-26): The original checkout had pre-existing edits, the completed ledger dropped its recovered base, and Vite returned HTML at the runtime-report URL. A base alone could not identify reviewed bytes. The first successful probe missed the history transition. Bound the corroborated reflog/recorder base to the reviewed fingerprint, preserved it through completion, and rechecked the built assets and both Chrome widths through installed Companion. The report belongs to the reviewed preview launcher. A plain dev-server restart requires fresh verification. Evidence: `.workflow/executions/212/212-w1.served.json`.
+- Failed invariant: Release claims must bind to exported bytes and actual import
+  origins for every process, including commands launched from unrelated directories.
+- Detection gap: Private-source success did not cover template substitution;
+  Python import setup in one process was incorrectly assumed to cover its children.
+- Prevention principle: Test the actual projection, record cwd/interpreter/module
+  origins, and propagate required environment to subprocesses. Keep mandatory
+  portable passes separate from declared live checks; retain failed attempts.
+- Correction and verification: The public template now documents stated criteria,
+  proposals and preparation versus execution authority. The unchanged exact public
+  test, 90 related intake cases and explicit-origin rerun passed. Final cutter
+  passed 2,563 portable checks with six declared live skips; those six separately
+  passed on identical public source. Source manifests, wheel bytes and installed
+  identity were checked; privacy/history rules were not weakened.
+- Limits / unresolved questions: This proves the captured working-tree candidate,
+  not a later main commit or publication. A normal committed-main cut is still a
+  separate required procedure after integration. Documentation changes require a
+  new source manifest even when runtime code is unchanged.
+  In #49, root-suite subprocess imports again required an absolute PYTHONPATH.
+  After integration with PR #48, two public-export audits failed on its completion
+  notification fixture. Untouched accepted main first failed earlier on an
+  existing fixture syntax error; correcting only that error in a disposable
+  archive reproduced the same audit failures. These remain unresolved upstream
+  failures, not a passed public cut or permission to weaken its audit. Evidence:
+  `.workflow/evidence/issue-49/implementation/upstream-public-audit*.log` and
+  `root-suite-delivery.log`. Compare like source projections and retain any
+  normalization needed to expose a later failure; a baseline failure alone
+  does not establish that two runs failed for the same reason.
+  #200 launcher recurrence, 2026-11-24: after feature commit `d4584bc`, the
+  shared checkout was observed on `main` at `6d5d341`; its Evidence constructor
+  lacked `board_root`. The task200 launcher imported that mutable checkout and
+  raised TypeError after the hidden key prompt. Who changed the branch and when
+  is unknown. Earlier verification covered feature code but not the prepared
+  launcher after a branch switch. The invariant is that a launcher must load
+  its reviewed runtime independently of the board directory's active branch.
+  Local prevention implemented: task200 launcher loads a hash-verified snapshot
+  of committed `d4584bc` from ignored evidence storage, verifies constructor and
+  import origin before prompting for credentials, and keeps board scope separate.
+  Its `--check-runtime` and real local HTTP startup passed while checkout stayed
+  on main; 202 task/queue/project files retained hashes and mtimes. Tunnel/key
+  were mocked, so this is not live tunnel or ChatGPT-refresh acceptance. Evidence:
+  `.workflow/evidence/task-200/runtime-source-check.json` and
+  `launcher-source-verification.json`. This recurrence extends the same import
+  provenance principle; prior guidance did not pin the launcher source lifetime.
+  #221 cutover recurrence, 2026-11-24: the restart helper rejected the previous
+  Companion because its working directory contained `harmony`, even though the
+  directory was the same frozen runtime as its first `PYTHONPATH` entry. The
+  guard confused an identical import origin with a different checkout shadowing
+  it. A local evidence wrapper accepted only the identical resolved directory
+  and retained the process, runtime-hash, served-file and idle checks. The new
+  process used `-P` and the unmodified helper verified and replaced it on the
+  next cutover. The repository helper still rejects that legacy launch shape.
+  Evidence: `.workflow/evidence/task-221/restart.py`, `restart.log` and
+  `restart-final.log`. A fixture for an identical prior cwd is a possible follow-up.
+- Related lessons / recurrence history: Extends #171's exported HTML/JavaScript
+  mismatch noted in LL-0004. Evidence: `.workflow/evidence/task-189/readme-parity/`
+  and `.workflow/evidence/task-195/repair/REPORT.md` plus
+  `.workflow/evidence/task-195/smoke2-execution/REPORT.md`.
+
+### LL-0006 — Preparing a pending choice must not mutate competing approval authority
+Task/date: #189, 2026-11-16; recorded 2026-11-17; first-run setup recurrence, 2026-11-20.
+Layer(s): primary authorization; contributing persistence.
+Status: confirmed.
+- What happened: Preparing return-for-corrections saved proposed continuation terms
+  onto the canonical ticket. The substantive ticket hash changed and prematurely
+  invalidated the competing pending final-acceptance choice. Safety review also
+  found an initial missing-hash downgrade that could fall back to legacy checks.
+  Later, choosing validation in a paused project incremented its stop generation,
+  while saving an unpaused project's setup called queue advancement. An initial
+  recovery form could also combine its answer with changed pause controls.
+- Failed invariant: Both pending alternatives remain valid until selection or a
+  genuine underlying state change; selection invalidates the competing choice.
+  Setup-only writes must preserve pause/stop authority and must not wake dispatch.
+- Detection gap: Preparation and approval bindings were not tested as a composition
+  of simultaneous alternatives; malformed supplemental authority needed negatives.
+- Prevention principle: Keep proposed terms separate from authoritative state until
+  selection. Bind all applicable offered terms, fail closed on missing integrity
+  data, and preserve stale-decision rejection and identical-decision idempotency.
+- Correction and verification: Shared continuation/store/request code retains
+  canonical terms and binds the full pending offer with a supplemental digest.
+  `AlternativeBindings` in `test_return_for_corrections.py` covers both orders,
+  repeats, stale/replayed choices and malformed bindings. Independent safety review
+  reproduced and rechecked the corrected downgrade. Global removal of continuation
+  terms from bindings was rejected.
+  First-run recovery now uses an explicit `setup_retry` guard for both opening
+  setup and saving its answer. Registry checks enforce unchanged Managed controls;
+  actual enable/resume alone wakes dispatch, and a deliberate repeat Pause still
+  revokes old task-only offers. `test_first_run_setup.py`, `test_first_run_ui.py`
+  and the existing fresh-admission pause regression verify these distinctions.
+- Limits / unresolved questions: Existing historical pending records were not
+  migrated. Focused repair checks did not by themselves resolve unrelated baseline
+  failures; those were reconciled later. No universal authorization-safety claim.
+- Related lessons / recurrence history: Distinct from the older budget-consent
+  activation lesson: this concerns pending alternatives, not activating an increment.
+  Evidence: `.workflow/evidence/task-189/binding-repair/REPORT.md` and its review.
+
+### LL-0007 — Classify private helper failures separately from public runtime acceptance
+Task/date: #195/#196, 2026-11-16; recorded 2026-11-17.
+Layer(s): primary orchestrator; contributing context (stale prerequisite).
+Status: confirmed refusal; remediation remains deferred.
+- What happened: The private runtime builder rejected its required symbol
+  `task_continuation.py: def _admission_problem`, absent from accepted source.
+  Operator UI refresh was not forced. The exported public runtime independently
+  passed all six live checks; the user classified the private issue as nonblocking.
+- Failed invariant: A private tool's prerequisites must reflect accepted interfaces;
+  a private helper rejection must not be mislabeled a public runtime failure.
+- Detection gap: The public projection intentionally excludes private helpers, so
+  its checks do not establish private builder compatibility. The native build
+  attempt exposed this separate prerequisite mismatch.
+- Prevention principle: Attribute a failure to the layer actually tested. Preserve
+  safety checks and record a bounded tooling follow-up instead of weakening a gate
+  or expanding release stabilization automatically.
+- Correction and verification: Task #196 records motivation, scope, criteria,
+  dependencies and the exact refusal as POST-RELEASE / NOT BLOCKING v0.1.
+  No builder fix or forced activation was implemented.
+- Limits / unresolved questions: The operator Companion was not refreshed by this
+  attempt. Removal history and the smallest safe prerequisite replacement still
+  need investigation; public success does not establish private tooling health.
+- Related lessons / recurrence history: Evidence:
+  `.workflow/evidence/task-195/repair/local-ui-build.log` and Task #196 checkpoint.
+
+### LL-0009 — Recheck recovery eligibility at the state change
+Task/date: First-run recovery for calculator #2; isolated development card #1, 2026-11-20.
+Layer(s): primary orchestrator; contributing persistence and evaluation.
+Status: confirmed.
+- What happened: The first recovery control inferred "unstarted" from a Blocked
+  stage before examining execution ownership, selected an action by matching
+  diagnostic prose, and sent a generic stage patch. Review also found a case with
+  retained queue dispatch history but no surviving ledger or ticket kickoff.
+- Failed invariant: A pre-run recovery action may move only a task with no managed
+  claim or live/uncertain work, checked again against canonical state at mutation.
+- Detection gap: The original test checked the happy-path action identifier and
+  manually patched a fixture. It did not exercise stale controls, ownership races,
+  retained dispatch history or the route's protected-field boundary.
+- Prevention principle: Share structured eligibility between presentation and a
+  narrowly scoped server mutation. Recheck revision and canonical ownership under
+  the existing queue, board, ledger and graph lock order; refuse uncertain state.
+  Harmless failed-preflight or request-only approval metadata must remain usable.
+- Correction and verification: `task_readiness.reopen_pre_run` changes only the
+  stage and its audit record after the shared guard. `test_first_run_recovery.py`
+  covers claimed/prior/live/queued/worker/graph records and inert metadata;
+  `test_first_run_http.py` covers stale/repeated requests, protected fields and
+  definition/authority preservation. `test_first_run_ui.py` verifies explicit
+  recovery after a stale click, with no automatic retry or provider invocation.
+- Limits / unresolved questions: This is the pre-run lane repair, not recovery
+  of a started workflow or reconstruction of missing execution evidence.
+- Related lessons / recurrence history: Separate from LL-0008's presentation
+  classification and LL-0006's setup/approval authority preservation.
+
+### LL-0010 — Preserve explicit proof independently of inferred requirement wording
+Task/date: Calculator first-run continuation, isolated task #1, 2026-11-20.
+Layer(s): primary evaluation; contributing persistence and orchestrator.
+Status: confirmed.
+- What happened: The calculator's four accepted criteria were classified as
+  ordinary text. Their explicit `proves` mappings to existing tests were discarded
+  unless the tests were also declared as future `creates`. A suite could therefore
+  pass without the exact promised tests. Initial migration review also caught
+  unaffected held v2 plans becoming stale, valid live/async checks being rejected,
+  and stopped-environment recovery reusing a cached plan with omitted bindings.
+- Failed invariant: Every explicit approved test binding remains an obligation;
+  unrelated passing output cannot satisfy it. Upgrades preserve already complete
+  approved proof without silently accepting incomplete evidence or granting work.
+- Detection gap: Binding tests concentrated on browser keywords and future tests.
+  They did not compose ordinary wording, existing methods, held prior-version
+  workflows and cached environment recovery. A replay fixture also attached an
+  AC7 mapping globally to tasks that did not own that criterion.
+- Prevention principle: Use inference to discover additional evidence needs, never
+  to discard an explicit contract. Compare old plan coverage with immutable
+  approved settings and keep check-result identity separate from plan completeness.
+- Correction and verification: `task_evidence.derive` retains ordinary source and
+  applicable live bindings and identifies async test methods. Version-3 plans keep
+  existing per-check hashes; v2 plans remain valid when all approved mappings are
+  present. Recovery re-derives missing coverage before reusing results. Focused
+  regressions cover every calculator binding, missing/renamed/skipped methods,
+  live and async checks, unaffected held closure, and stale recovery cache. The
+  request-only calculator integration preserved pause and launched no provider.
+  Evidence: `.workflow/evidence/task-1/calculator-seed-receipt.json` and the
+  ordinary-binding regression logs saved with this task.
+- Limits / unresolved questions: Source inspection remains static. A held passing
+  workflow whose old plan omitted required proof uses the existing Return for
+  corrections request; this repair does not invent authority to run new work.
+  The calculator itself is still unimplemented and no rendered result is claimed.
+- Related lessons / recurrence history: LL-0003 covers real harness prerequisites;
+  LL-0004 separates readiness, collected proof and completion claims.
+
+### LL-0011 — Compose direct completion with the next queued task
+Task/date: Calculator development task #4, issue #49, 2026-11-20–21; reported calculator #2 → #3.
+Layer(s): primary orchestrator; contributing evaluation; model (implementation omissions found in independent review).
+Status: confirmed for the reproduced missing commit-decision and later ledger-settlement paths.
+- What happened: A directly started #2 received one execution approval, wrote
+  three UI files, passed real canonical validation and independent simulated
+  review, and passed exact served-file checks in desktop/narrow Chrome. It
+  closed DONE without a checkpoint or pending commit decision. Queued #3's
+  approval remained valid, but the branch guard held it on #2's uncommitted
+  files and directed the user to CLI checkpoint/Run next. A separate case with
+  an explicit task-scoped checkpoint grant committed exactly those files and
+  launched #3 once with the files inherited.
+- Failed invariant: A verified result must expose its unresolved local commit
+  decision before a successor discovers it; execution approval never grants
+  Git authority, and an unresolved checkpoint must keep the successor held.
+  A successor must also inherit every eligible predecessor checkpoint only
+  after its completion ledger is durable, without needing an intervening GET.
+- Detection gap: Existing queue handoff coverage starts its predecessor inside
+  the queue. Its success does not establish the direct-start/no-commit-grant
+  completion path. Fixture setup failures (missing browser profile, automatic
+  validation disabled, unsupported browser navigation) were corrected before
+  counting the contract assertion as reproduction evidence. The first journey
+  fixture called a reconciling GET before queue dispatch; detached-worker
+  coverage was needed to expose the later settlement race.
+- Prevention principle: Compose direct start, verified completion, explicit Git
+  consent and successor approval in one integration. Proposed production
+  prevention belongs in durable completion finalization outside GET/poll and
+  Git-sensitive locks, reusing canonical checkpoint authority and safety guards.
+  Settle completion before deriving successor carry; keep inconsistent records
+  held in pure readers, with explicit Companion recovery through the canonical
+  operation.
+- Correction and verification: Added
+  `harmony/task-board/tests/test_issue49_handoff_integration.py`; before-fix
+  run has one intentional contract failure and one passing grant control.
+  Logs, persisted records, screenshots and preservation hashes:
+  `.workflow/evidence/issue-49/reproduction/`. No production correction yet.
+  Evidence qualification on 2026-11-21: the original phrase "exact served-file
+  checks" above describes acceptance by the runtime-hash verifier plus Chrome;
+  that original receipt has matching runtime/review hashes but null direct
+  served-byte hashes. It alone does not establish direct HTTP-byte comparison.
+  Earlier implementation receipts also had that limit. Only corrected fixture
+  runs with asserted non-null fetched hashes add direct comparison; original
+  and earlier implementation receipts remain preserved. See recurrence LL-0004.
+  Implementation continuation on 2026-11-20 supersedes that last current-state
+  note while preserving the before-fix evidence: canonical finalization now
+  prepares/executes scoped checkpoints, and Companion approval resumes the
+  already-approved successor. Independent review found the first implementation
+  still bypassed finalization in the real no-queue runner and bypassed proof
+  checks for approved intents; it also found partial-ready, replay, continuation
+  hashing, Stop-during-recheck and damaged-graph edges. Guards now cover the
+  actual runner and commit execution boundaries, with explicit Companion proof
+  recovery. A further review found board-root-only finalization missed Managed
+  foreign projects when Companion's data project was Off. Finalization now
+  resolves each assigned repository and its own mode/configuration; a regression
+  covers commit approval and successor launch without touching the data checkout.
+  A 2026-11-21 detached-worker recurrence exposed a second boundary: #2's
+  checkpoint and DONE ticket existed, but its ledger remained `awaiting_gate`.
+  Recursive queue advancement had no exited-task identity; #3 started from the
+  old base without carrying #2. Earlier fixture GETs had reconciled that ledger,
+  hiding the defect. Finalization now invokes canonical reconciliation after
+  worker exit and before checkout locking. DONE-but-unsettled work is held by
+  accepted-work and clean-checkout guards; Companion can finish metadata-only
+  finalization without requesting an impossible no-code commit. Three actual
+  detached-worker journeys passed with predecessor settlement before successor
+  claim, exact successor base/carry assertions and four scripted provider phases.
+  Nine focused finalization controls passed; broader results and retained failed
+  attempts are in `docs/issue-49-validation.md`.
+- Limits / unresolved questions: The original journey simulates readiness and
+  dispatch. The added process fixture uses real workers and readiness receipts,
+  with scripted provider CLIs, authentication and sandbox interfaces. Neither is
+  real-provider acceptance or actual MCP permission-modal verification. The
+  original reproduction did not prove Companion repair or crash recovery;
+  subsequent journey tests now prove important repair/interruption paths, not
+  exhaustive crash coverage. Calculator #2/#3 records remain unchanged. A queue
+  hash differs from the original baseline; its provenance is unresolved and
+  documented in `preservation-after.json`, rather than silently rolled back.
+  Read-only inspection finds original #3's approval retained without a ledger or
+  queue entry, and its old offer records a missing mobile-validation suite.
+  Recovery of that legacy state remains unverified; new queued-task tests do
+  not authorize synthesizing queue membership or widening the old offer.
+- Related lessons / recurrence history: LL-0004 separates test proof from live
+  acceptance. LL-0009 covers a different, pre-run recovery invariant. This entry
+  establishes neither a missing task-scoped-grant implementation nor permission
+  to commit the real calculator's files.
+
+### LL-0012 — Verify tool trust separately from execution approval
+Task/date: Calculator development task #4, issue #49, 2026-11-20.
+Layer(s): primary authorization; persistence attribution for the original repeated prompts is uncertain.
+Status: hypothesis for the original prompt recurrence; scoped configuration behavior confirmed.
+- What happened: The user reported repeated Codex prompts for both `start_task`
+  and `update_task_checkpoint`. Actual user configuration had neither per-tool
+  override. The installed Codex 0.171.0 strict parser accepted the documented
+  keys; fresh real clients loaded/revoked them. After explicit user opt-in, only
+  those two modes were changed, backed up and verified in two fresh clients.
+  Review caught that the first consent editor also required a healthy adapter
+  to revoke; revocation was corrected and tested under adapter/client failure.
+- Failed invariant: Durable tool trust must remain distinct from task execution
+  and Git consent; a user must be able to revoke it after adapter/client failure.
+- Detection gap: Configuration strings and MCP annotation tests cannot establish
+  actual permission-modal behavior. The original prior-consent mechanism and
+  whether the client forgot it were not observed; no causal claim is made.
+- Prevention principle: Keep writes truthfully annotated, use supported per-tool
+  client consent with verified adapter identity, preserve unrelated policies, and
+  permit narrowing consent without a healthy integration. Validate loaded state
+  separately from actual tool-call/modal acceptance across reopened sessions.
+- Correction and verification: Companion Settings provides scoped opt-in and
+  revocation. Seven consent tests passed, including actual client loading and
+  unavailable-client revocation. Actual user configuration preservation and
+  two fresh-client reads are retained in
+  `.workflow/evidence/issue-49/implementation/consent-preservation.json` and
+  `actual-loaded-consent.json`. Both tools retain `readOnlyHint: false`.
+- Limits / unresolved questions: Actual repeated permission-modal acceptance is
+  still unverified and remains a release gate; no model invocation was used to
+  pretend otherwise. Existing sessions must reopen to load the preferences.
+- Related lessons / recurrence history: LL-0006 separates preparation from
+  competing authority; LL-0004 separates recorded configuration from live proof.
+
+### LL-0013 — Wait for the owned browser before deleting its profile
+Task/date: Calculator development task #4, issue #49, 2026-11-21.
+Layer(s): primary orchestrator; contributing evaluation.
+Status: confirmed for the cleanup-ordering defect.
+- What happened: A 270-case UI run failed with `ENOTEMPTY` while removing a
+  Chrome cache directory. The harness signalled Chrome, waited a fixed 100 ms,
+  and deleted its profile despite not observing process/stream closure. Existing
+  filesystem retries did not prevent that failure. A delayed-close regression
+  then failed at premature profile removal before the implementation changed.
+  The original page outcome and exact cache writer were not captured separately.
+- Failed invariant: Remove a generated browser profile only after the owned
+  browser and its streams close; a termination request is not that evidence.
+- Detection gap: The startup-abort control covered retry/unavailability, but
+  never delayed the successful browser's close notification. Cleanup could also
+  mask an earlier page failure, so the original page cannot be called a pass.
+- Prevention principle: At the browser lifecycle boundary, observe the owned
+  child's close event with bounded waits and escalation. Retain the profile and
+  report an error if closure remains uncertain; preserve page assertions.
+- Correction and verification: The harness now waits for close after SIGTERM,
+  escalates only that child to SIGKILL after five seconds, and retains the profile
+  if another bounded wait fails. The negative control and both passing cleanup/
+  startup controls are in `.workflow/evidence/issue-49/implementation/browser-cleanup-*.log`.
+  Independent review found no ownership/security blocker. Full runs and refreshed
+  packaged-runtime proof are tracked in `docs/issue-49-validation.md`.
+- Limits / unresolved questions: The delayed-close injection confirms ordering;
+  it does not establish the original cache writer's identity. Separate full-run
+  HTTP/browser timeouts passed focused unchanged assertions; host contention is
+  a hypothesis, not a verified cause or a claim that this correction fixes them.
+- Related lessons / recurrence history: LL-0004 distinguishes current verified
+  evidence from reported or historical outcomes. No universal browser rule is
+  inferred beyond this owned-process/profile lifecycle.
+
+### LL-0014 — Recognize stock wrapper upgrades in readiness
+Task/date: Harmony #221, observed on EXAMPLE #204, 2026-11-24.
+Layer(s): primary orchestrator; contributing evaluation.
+Status: confirmed.
+- What happened: Companion rejected five configured EXAMPLE wrappers as changed.
+  All five byte-matched its older append-focus template. Setup could already
+  upgrade that version, while readiness knew only the current output and directed
+  the operator to edit the validation profile.
+- Failed invariant: A reproducible stock wrapper has a setup upgrade path, and
+  wrapper-only migration preserves the exact validation policy and refuses edits.
+- Detection gap: Existing readiness tests covered missing and edited wrappers.
+  They did not check that readiness and retry classified the same older bytes.
+- Prevention principle: Share exact stock recognition across diagnosis and
+  mutation. Verify each wrapper against its configured command and check that the
+  supported retry preserves the config bytes and pause state.
+- Correction and verification: Readiness offers Update project checks and retry
+  migrates exact stock files. Tests cover both recognized versions, freshness
+  declarations and edited-wrapper protection. Live migration upgraded five files
+  and all five suite readiness checks passed. Evidence under
+  `.workflow/evidence/task-221/` includes `before.json`, `migration-ready.json`
+  and `after.json`.
+- Limits / unresolved questions: Arbitrary edits and unrecognized templates still
+  require explicit operator action. Static readiness does not run native suites.
+- Related lessons / recurrence history: LL-0008 covers usable preparation paths.
+  #172 repaired the shared profile and validated the then-current wrappers.
+
+### LL-0015 — Require frontend context before inferring served UI evidence
+Task/date: Harmony #221, observed on EXAMPLE #204, 2026-11-24.
+Layer(s): primary evaluation; contributing orchestrator.
+Status: confirmed.
+- What happened: The criterion `source/servicer/year/layout` described how to
+  stratify source filings. The global UI expression matched `layout` and inferred
+  browser, jsdom and loopback delivery requirements for the data task.
+- Failed invariant: Inferred served UI proof requires frontend context. A data
+  task keeps its full configured suite coverage, and explicit proof remains bound.
+- Detection gap: Genuine viewport and UI fixtures exercised positive cases.
+  The classifier lacked data criteria reusing ordinary presentation vocabulary.
+- Prevention principle: Share the frontend-context decision between evidence
+  planning and suite selection. Regress ambiguous terms alongside UI surfaces and
+  viewport language without weakening explicitly named evidence.
+- Correction and verification: Regressions cover source stratification, fixed-width
+  data and fixture layout, plus genuine UI tasks that still need browser and delivery
+  evidence. The live #204 preview listed all five checks with no infrastructure
+  gaps or browser widths and granted no execution. See
+  `.workflow/evidence/task-221/preview.json` and `scoped-final.log`.
+- Limits / unresolved questions: Wording inference is heuristic. Existing explicit
+  proof and reviewed served-file checks remain part of the validation contract.
+- Related lessons / recurrence history: LL-0010 preserves explicit test bindings
+  independently of wording inference.
+
+### LL-0016 — Apply checkout admission to combined approval and Start
+Task/date: Harmony #222, 2026-11-24.
+Layer(s): primary orchestrator. Interface placement contributed to the report.
+Status: confirmed.
+- What happened: Companion rendered the combined review in the Execution queue
+  panel. Its direct Start path admitted a second workflow on an unpaused checkout
+  with task branches disabled, while the registered queue correctly held the
+  successor. An isolated HTTP replay captured both worker locks held.
+- Failed invariant: Approval entry points must honor a busy checkout and existing
+  queue placement before they make a new claim.
+- Detection gap: Prior combined-button tests used an idle checkout. Serial queue
+  tests entered through a different endpoint and could not detect the overlap.
+- Prevention principle: Reuse the checkout admission decision under the kickoff
+  lock for combined approval, and retain the exact approval in the queue when held.
+- Correction and verification: The busy combined approval now records the approval
+  and waits in the queue; its regression runs the original route, observes the
+  incumbent lock, and verifies one successor after exit. Evidence is in
+  `.workflow/evidence/task-222/focused-final.log`.
+- Limits / unresolved questions: The known overlap was reproduced with simulated
+  workers. Other standalone Start surfaces retain their separate behavior.
+- Related lessons / recurrence history: LL-0008 distinguishes preparation and
+  execution; LL-0011 covers proof and completion before a successor handoff.
+
+### LL-0017 — Persist queue start and distinguish a successful task from a hold
+Task/date: Harmony #222, 2026-11-24.
+Layer(s): primary orchestrator; contributing evaluation.
+Status: confirmed.
+- What happened: Existing queue adds and approvals attempted advancement
+  immediately. Its legacy handoff treated review awaiting a gate as a successful
+  queue outcome and could advance independent work after a settled failure. That
+  policy did not support the requested upfront approval and stop-on-failure run.
+- Failed invariant: A prepared serial queue dispatches only after explicit start,
+  advances in order after verified completion, and stops before an approved
+  successor on a terminal validation failure or unresolved completion decision.
+- Detection gap: Existing tests covered eager queue behavior, passing review, and
+  failure parking separately. They omitted three upfront approvals with one start.
+- Prevention principle: Persist preparation and start in the canonical queue, reuse
+  the worker-exit callback, and keep completion and failure on existing board and
+  queue authority. Cover approvals, real validation and handoffs in one fixture.
+- Correction and verification: The three-task Companion fixture reaches Done on
+  each task after one start. Separate fixtures verify a failed required check holds
+  the next task and explicit final acceptance releases it. The DOM fixture verifies
+  the staged approval and Start labels. See `.workflow/evidence/task-222/result.md`.
+- Limits / unresolved questions: Legacy non-staged callers still use their original
+  advancement policy. Fixture providers are simulated. Broader pre-existing
+  errors reproduced from the pre-change source in `baseline-comparison.log`.
+- Related lessons / recurrence history: LL-0008 covers preparation authority;
+  LL-0011 covers reviewed completion, checkpoint provenance and successor safety.
+
+Recurrence, Harmony #224, 2026-11-24. The original fixture assumed registered
+tasks and an unpaused repository. In EXAMPLE, staging had to preserve a current
+decision-bound continuation offer, and explicit Start had to work with separate
+task-only approvals while general dispatch stayed paused. Admission now checks
+each exact, current task scope. Staging preserves an existing matching offer
+and performs no advancement. The paused-repository three-task regression covers
+staging, approvals without launch, serial handoff and later invalidation by a
+fresh Pause or Stop. The live verification stopped at staging. See
+`.workflow/evidence/task-224/result.md`.
+
+### LL-0019 — Amend validation without discarding a stopped workflow
+Task/date: Harmony #226 / EXAMPLE #204, 2026-11-25.
+Layer(s): primary authorization; contributing orchestrator and evaluation.
+Status: confirmed for the stopped admission path and the baseline findings.
+- What happened: Three managed checks stopped #204 before its next independent
+  review. The same 40 pytest outcomes and diagnostics reproduced on unchanged
+  EXAMPLE commit `f934cbbd02af`. Companion offered unchanged recovery or a bounded
+  continuation only after settlement, so neither could present the task-only
+  exceptions while the stopped claim and graph still existed.
+- Recovery through recorder stdin (2026-11-26, #233/#212): The card showed an approved 90-minute cap while a worker cited the earlier 35-minute limit. Checking the approval or dispatch alone missed the usable prompt. The disposable Chrome regression now follows the real card into correction recorder stdin, checks the cap and remaining allowance against retained usage, and replays the click while ownership is held. Substituting 35 at prompt construction failed the test. Prior edits and approval survived. Providers were simulated. See `test_kanban_provider_time.py` and `.workflow/evidence/task-233/kanban-90-final.log`.
+- Review handoff recurrence (#233/#212, 2026-11-25, orchestrator and evaluation):
+  Approval and six checks succeeded, then the review prompt treated the combined
+  amendment as a validation exclusion and indexed its absent baseline. Browser
+  dispatch verification ended before prompt construction. Each supported offer
+  kind must reach the worker with its own meaning. The prompt now handles
+  combined terms explicitly. The combined-decision regression constructs the
+  review prompt from the persisted approved request. See
+  `.workflow/evidence/task-233/review-handoff-tests.log`.
+- Browser verification recurrence (#233/#212, 2026-11-25, evaluation): The
+  server saved the offer, but older loaded JavaScript assumed the new combined
+  amendment contained an exclusion map. Fresh disposable Chrome had matching
+  client/server versions and missed the exception. The pending decision must
+  remain readable across an upgrade. The installed server now distinguishes
+  capable browsers, and the current renderer validates required terms by kind.
+  Replayed the older bundle against the live response and opened the real card
+  with the current bundle. The original tab's exact build is unknown. See
+  `.workflow/evidence/task-233/{mixed-runtime-trace,live-open-panel}.log`.
+- Recurrence (#233 for EXAMPLE #207/#212, 2026-11-25): Continue returned HTTP 409
+  when a scope-only proposal repeated all six saved criteria. The prior fixture
+  omitted criteria and resumed at review. Compare ordered criteria with the
+  audited definition, verify the saved proposal, and derive the unfinished phase
+  from the retained graph. Installed Inspect offered exact execution consent
+  for `correct-1` using both existing scope decisions. After approval the recorder
+  confirmed one launch. Repeated Continue returned the same run without dispatch.
+  See `.workflow/evidence/task-233/approved-resume.json`. See `.workflow/evidence/task-233/live-inspect.txt`
+  and `.workflow/evidence/task-233/final-tests.log`.
+- Recurrence (#233 reopened for EXAMPLE #212, 2026-11-25): Verifying the first
+  resumed correction missed a later readiness stop. The recorder classified the
+  failed fixture probe, then the worker recorded a decision for the same run.
+  Continue used the later event and reran project checks. Recovery now retains
+  the decision binding, uses the matching readiness event and permits retry of
+  its exact attempt when the checkout fingerprints agree. Installed Inspect
+  resumed `correct-2`; the worker's fixture receipt passed and the graph recorded
+  the phase completed. Evidence: `.workflow/evidence/task-233/correct2-result.json`.
+- Recurrence (#233, EXAMPLE #212, 2026-11-25): A third definition proposal
+  required additional provider time. Saving first retired the claim needed by
+  the separate budget operation. The earlier single-term recovery tests missed
+  this ordering constraint. Bind the proposal, increment, total cap and prior
+  usage to one execution decision, and verify both bindings before dispatch.
+  On a disposable copy, a mismatched cap stayed paused with a card-level
+  reason. The corrected decision retained 17.49 minutes, added 15 once and
+  issued one dispatch token across approval replay. The live click remains the
+  operator's decision. Evidence: `.workflow/evidence/task-233/kanban-result.json`.
+- Failed invariant: A material profile change needs its own exact decision and
+  must preserve the approved implementation, graph, spend and queue position.
+  Routine permission checks and further reviews use the current approval.
+- Detection gap: Unchanged recovery and fresh continuations had separate tests.
+  Neither covered baseline evidence and a changed profile on a stopped serial head.
+- Prevention principle: Bind the stopped claim, checkout, evidence hashes and
+  precise exceptions through the existing execution decision. Pytest's built-in
+  deselection uses prefixes, so exact node comparison is required to retain
+  similarly named tests. A stale offer must leave the previous consent in place.
+- Correction and verification: Isolated Companion tests cover amendment, reuse of
+  the same graph, independent review, completion, and serial successor admission.
+  Local rehearsal and the pending live offer are recorded in
+  `.workflow/evidence/task-226/result.md`.
+- Limits / unresolved questions: Live completion requires the pending material
+  change approval and review. The shared EXAMPLE validation profile stays in place.
+- Related lessons / recurrence history: LL-0005 for exact baseline provenance and
+  LL-0017 for serial queue authority and holds.
+
+### LL-0020 — Verify Harmony MCP payload constraints before writing
+Task/date: Harmony #229, 2026-11-25.
+Layer(s): primary model for request construction; contributing context for the checkpoint schema.
+Status: confirmed.
+- What happened: Intake returned HTTP 400 when the caller sent different values
+  in `details` and `scope.summary`. The refreshed board showed no new card. Intake
+  succeeded with one structured summary. The first checkpoint write then returned
+  HTTP 400 for a string `plan`. A forced read confirmed the checkpoint revision
+  had stayed at 1, and the retry with a list advanced it to 2.
+- Failed invariant: An intake request carries one canonical scope summary, and
+  checkpoint writes use each handoff field's expected type.
+- Detection gap: The caller missed the intake schema guidance to use structured
+  scope instead of `details`. The checkpoint tool exposes `handoff` as a generic
+  object, so its schema did not expose the type of `plan` before the write.
+- Prevention principle: Send structured scope once. Use the canonical
+  `HANDOFF_FIELDS` types when constructing checkpoint payloads. A typed tool
+  schema derived from that contract is a possible follow-up.
+- Correction and verification: The corrected requests created task #229 and
+  saved its checkpoint. See `.workflow/checkpoints/229.json`,
+  `harmony/task-board/store.py` and `harmony/direct-workflow/task_checkpoint.py`.
+- Limits / unresolved questions: The tool schema was unchanged. No additional
+  checkpoint field types were exercised by these failures.
+- Related lessons / recurrence history: No matching prior lesson found.
+
+### LL-0021 — Recheck external blockers when resuming Track Only work
+Task/date: Harmony #226–228, 2026-11-25.
+Layer(s): primary orchestration (direct-agent handoff), contributing context.
+Status: confirmed
+- What happened: Three Harmony cards recorded waits on EXAMPLE #204 or #207 in
+  their next-action text. #204 completed and #207 resumed independent review,
+  but the cards still showed Blocked when Codex returned. Codex checked the
+  tickets, graphs and queue, ran 37 isolated regressions and closed all three.
+- Failed invariant: At a direct-agent handoff, a Blocked stage should describe
+  a condition that current evidence still supports.
+- Detection gap: The cards had neither execution ledgers of their own nor a
+  structured link to the external milestone. The managed reconciler returns
+  early without a same-task ledger. Queue settlement checks queue members.
+- Prevention principle: On resuming Track Only work, use the blocker recorded
+  in the checkpoint to locate the authoritative decision or graph, then use
+  the existing progress or completion action according to the card's criteria.
+- Correction and verification: The three ticket histories record direct
+  completion. Evidence is in `.workflow/graphs/204.json`,
+  `.workflow/graphs/207.json` and `.workflow/checkpoints/226.json` through
+  `228.json`. The ledger guard is in `harmony/task_execution.py`, in `reconcile`.
+- Limits / unresolved questions: This correction works when an agent revisits
+  the card. Unattended milestone tracking was neither implemented nor tested.
+- Related lessons / recurrence history: LL-0011 covers queue handoff after
+  completion. This incident involved separate cards awaiting external evidence.
