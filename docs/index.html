@@ -93,6 +93,10 @@
     .workflow-status { background:#f2efea; }
     @media(max-width:760px) { .workflow-diagram { padding-top:0; } .workflow-grid { grid-template-columns:1fr; } .workflow-grid .step { min-height:0; padding:16px; } .step:not(:last-child)::after { content:'↓'; top:auto; right:50%; bottom:-18px; } .return-arc { position:relative; left:auto; width:auto; height:25px; margin-bottom:10px; } .return-arc svg { display:none; } .return-arc span::before { content:'↶ '; } .investigator-branch { margin:0; } }
     @media(prefers-reduced-motion:reduce) { .return-arc,.investigator-branch { transition:none; } }
+    .workflow-diagram { padding-top:65px; }
+    .return-arc { top:14px; }
+    .return-arc span { position:absolute; top:-16px; left:50%; transform:translateX(-50%); padding:0; background:none; white-space:nowrap; }
+    @media(max-width:760px) { .workflow-diagram { padding-top:0; } .return-arc { top:0; } .return-arc span { position:static; transform:none; } }
   </style>
 </head>
 <body>
@@ -169,15 +173,15 @@
       ['review', 'Codex reviews the correction and verifies the result.'],
       ['done', 'Required checks pass. The task is verified complete.']
     ];
-    let stageIndex = 0, timer = null;
+    let stageIndex = -1, timer = null;
     const toggle = document.getElementById('workflow-toggle');
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
     const workflow = document.querySelector('.workflow');
     const cards = [...document.querySelectorAll('.step')];
     const correction = document.getElementById('correction');
     function renderStage() {
-      const [stage, text] = stages[stageIndex];
-      const revealedCount = [1,2,3,4,4,4,5][stageIndex];
+      const [stage, text] = stages[stageIndex] || ['', ''];
+      const revealedCount = [1,2,3,4,4,4,5][stageIndex] || 0;
       cards.forEach((el, i) => {
         el.classList.toggle('revealed', i < revealedCount);
         el.classList.toggle('connected', i < revealedCount - 1);
@@ -192,7 +196,7 @@
       if (timer !== null) return;
       workflow.classList.add('animating');
       renderStage();
-      timer = window.setInterval(() => { stageIndex = (stageIndex + 1) % stages.length; renderStage(); }, 1550);
+      timer = window.setInterval(() => { stageIndex = stageIndex === stages.length - 1 ? -1 : stageIndex + 1; renderStage(); }, 1550);
       toggle.textContent = 'Pause animation';
     }
     function pause() {
