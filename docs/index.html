@@ -56,7 +56,6 @@
     .step.revealed[data-stage="review"] { background:#eff3fc; border-color:#adbee0; }
     .step.revealed[data-stage="done"] { background:#f0f1f5; border-color:#b8beca; }
     .step.active { box-shadow:none; border-color:var(--line); }
-    .step.returning { animation:return-pulse 1s ease-in-out 2; }
     .correction { opacity:1; min-height:32px; transition:opacity .4s; }
     .workflow.animating .correction:not(.revealed) { opacity:0; }
     .correction.active { background:#fff3e9; border:1px dashed #b65c32; border-radius:6px; padding:8px; }
@@ -186,7 +185,6 @@
       cards.forEach((el, i) => {
         el.classList.toggle('revealed', i < revealedCount);
         el.classList.toggle('connected', i < revealedCount - 1);
-        el.classList.toggle('returning', stageIndex === 4 && el.dataset.stage === 'implement');
       });
       correction.classList.toggle('revealed', stageIndex >= 4);
       correction.classList.toggle('active', stageIndex === 4);
