@@ -99,6 +99,28 @@
     .workflow-grid .step[data-stage="done"] { background:#e7f3eb; border-color:#a2c9ae; }
     .step[data-stage="done"] .provider,.step[data-stage="done"] .stage-icon { color:#26734b!important; }
     .diagram-title { margin:0; font-size:19px; font-weight:700; letter-spacing:-.025em; }
+
+    .board-demo { background:#141414; border:1px solid #303030; border-radius:10px; color:#eee; padding:14px; font-size:12px; overflow:hidden; }
+    .board-demo-head { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:13px; }
+    .board-project { color:#aaa; display:flex; gap:9px; align-items:center; } .board-project b { color:#eee; border:1px solid #638ed3; padding:4px 10px; border-radius:5px; font-weight:600; }
+    .board-demo button { background:transparent; color:#aaa; font-size:11px; font-weight:400; border:1px solid #393939; padding:5px 8px; border-radius:5px; }
+    .board-demo button:hover { color:#fff; border-color:#777; }
+    .board-scroll { overflow-x:auto; padding:1px 0 4px; }
+    .board-lanes { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; min-width:690px; }
+    .board-lane { min-height:318px; border:1px solid #303030; border-radius:8px; background:#0e0e0e; padding:8px; min-width:0; }
+    .board-lane-header { font-size:12px; font-weight:700; padding:4px 2px 10px; border-bottom:1px solid #292929; margin-bottom:8px; }
+    .board-lane-header span { color:#909090; font-weight:400; margin-left:4px; }
+    .board-lane[data-lane="progress"] .board-lane-header { color:#83adfa; } .board-lane[data-lane="blocked"] .board-lane-header { color:#efb56a; } .board-lane[data-lane="done"] .board-lane-header { color:#82d492; }
+    .board-card { position:relative; background:#202020; border:1px solid #333; border-left:3px solid #ddd; border-radius:7px; padding:9px; margin-bottom:8px; min-width:0; }
+    .board-lane[data-lane="progress"] .board-card { border-left-color:#75a0f0; } .board-lane[data-lane="blocked"] .board-card { border-left-color:#edab5c; } .board-lane[data-lane="done"] .board-card { border-left-color:#75c989; }
+    .board-card .task-no { display:block; color:#87adf2; font-size:11px; font-weight:700; margin-bottom:4px; }
+    .board-card strong { font-size:12px; line-height:1.35; display:block; overflow-wrap:anywhere; }
+    .companion .board-card p { color:#aaa; font-size:11px; line-height:1.4; margin:5px 0 0; }
+    .board-card .card-state { color:#88d29a; font-size:10px; margin-top:5px; display:block; }
+    .board-lane[data-lane="todo"] .moving-task .card-state { color:#c9b489; } .board-lane[data-lane="progress"] .moving-task .card-state { color:#83adfa; }
+    .moving-task { z-index:3; box-shadow:0 3px 12px #0007; }
+    .board-demo-caption { padding:8px 2px 0; color:#aaa; font-size:11px; }
+    @media(max-width:760px) { .board-demo { padding:10px; } }
   </style>
 </head>
 <body>
@@ -150,7 +172,20 @@
     <section class="section companion" aria-labelledby="companion-heading">
       <h2 id="companion-heading">Meet Harmony Companion</h2>
       <p>Two complementary views bring your development workflow and resource consumption together.</p>
-      <figure><h3>Tasks:</h3><p>Manage your development pipeline, queue approved work, track progress, and see which tasks need your attention.</p><img loading="lazy" src="images/atlas-tasks.webp" alt="Harmony Companion task board for the illustrative Atlas project"></figure>
+      <figure><h3>Tasks:</h3><p>Manage your development pipeline, queue approved work, track progress, and see which tasks need your attention.</p><div class="board-demo" id="atlas-board" aria-label="Illustrative Atlas task board animation">
+      <div class="board-demo-head"><div class="board-project">Project <b>Atlas</b></div><button type="button" id="board-toggle">Pause animation</button></div>
+      <div class="board-scroll"><div class="board-lanes">
+        <div class="board-lane" data-lane="todo"><div class="board-lane-header">To Do <span>3</span></div>
+          <div class="board-card"><span class="task-no">Task #131</span><strong>[P1] Verify scheduled backup jobs</strong><p>Check recent job results and alerts.</p></div>
+          <div class="board-card"><span class="task-no">Task #132</span><strong>[P1] Fix search pagination regression</strong><p>Results repeat on page two.</p></div>
+          <div class="board-card moving-task" id="atlas-moving-task"><span class="task-no">Task #150</span><strong>[P1] Add dashboard accessibility checks</strong><span class="card-state" id="atlas-task-state">Queued</span></div>
+        </div>
+        <div class="board-lane" data-lane="progress"><div class="board-lane-header">In Progress <span>1</span></div><div class="board-card"><span class="task-no">Task #130</span><strong>Add CSV export to reports</strong><p>Implement export and run tests.</p></div></div>
+        <div class="board-lane" data-lane="blocked"><div class="board-lane-header">Blocked <span>1</span></div><div class="board-card"><span class="task-no">Task #134</span><strong>[P1] Fix intermittent API timeout</strong><p>Awaiting approval of revised retry limits.</p></div></div>
+        <div class="board-lane" data-lane="done"><div class="board-lane-header">Done <span>2</span></div><div class="board-card"><span class="task-no">Task #137</span><strong>[P2] Fix empty results handling</strong><span class="card-state">Verified complete</span></div><div class="board-card"><span class="task-no">Task #148</span><strong>[P3] Normalize notification labels</strong><span class="card-state">Verified complete</span></div></div>
+      </div></div>
+      <div class="board-demo-caption">Illustrative example data</div>
+      </div></figure>
       <figure><h3>Observability:</h3><p>Monitor token consumption by model and role, cache utilization, and remaining provider allowances. Inspect individual tasks for detailed execution history, review outcomes, and resource breakdowns.</p><img loading="lazy" src="images/atlas-observability.webp" alt="Harmony Observability showing illustrative provider allowance and per-task usage for task 150"><figcaption>Illustrative example data.</figcaption></figure>
     </section>
     <section class="install" id="get-started" aria-labelledby="install-heading">
@@ -216,6 +251,54 @@
     toggle.addEventListener('click', () => timer === null ? play() : pause());
     if (reduced.matches) { stageIndex = stages.length - 1; renderStage(); pause(); } else { play(); }
     reduced.addEventListener('change', e => { if (e.matches) pause(); });
+
+    const atlas = document.getElementById('atlas-board');
+    const movingTask = document.getElementById('atlas-moving-task');
+    const atlasState = document.getElementById('atlas-task-state');
+    const boardToggle = document.getElementById('board-toggle');
+    const atlasStages = [
+      ['todo','Queued',2200],
+      ['progress','Implementation and review',3000],
+      ['done','Verified complete',5000]
+    ];
+    let atlasIndex = 0, atlasTimer = null, atlasPaused = false, atlasVisible = !('IntersectionObserver' in window);
+    function moveAtlasTask(animate) {
+      const [lane, state] = atlasStages[atlasIndex];
+      const oldRect = movingTask.getBoundingClientRect();
+      atlas.querySelector('[data-lane="' + lane + '"]').appendChild(movingTask);
+      atlasState.textContent = state;
+      atlas.querySelectorAll('.board-lane').forEach(el => {
+        el.querySelector('.board-lane-header span').textContent = el.querySelectorAll('.board-card').length;
+      });
+      const newRect = movingTask.getBoundingClientRect();
+      if (animate && !reduced.matches && typeof movingTask.animate === 'function') {
+        movingTask.getAnimations().forEach(a => a.cancel());
+        movingTask.animate([{transform: 'translate('+(oldRect.left-newRect.left)+'px,'+(oldRect.top-newRect.top)+'px)'},{transform:'translate(0,0)'}],{duration:650,easing:'cubic-bezier(.2,.7,.2,1)'});
+      }
+    }
+    function stopAtlas() { window.clearTimeout(atlasTimer); atlasTimer = null; }
+    function startAtlas() {
+      if (atlasTimer !== null || atlasPaused || !atlasVisible || reduced.matches) return;
+      atlasTimer = window.setTimeout(() => {
+        atlasTimer = null;
+        atlasIndex = (atlasIndex + 1) % atlasStages.length;
+        moveAtlasTask(atlasIndex !== 0);
+        startAtlas();
+      },atlasStages[atlasIndex][2]);
+    }
+    boardToggle.addEventListener('click', () => {
+      atlasPaused = !atlasPaused;
+      boardToggle.textContent = atlasPaused ? 'Play animation' : 'Pause animation';
+      if (atlasPaused) stopAtlas(); else startAtlas();
+    });
+    if (reduced.matches) { atlasIndex = 2; moveAtlasTask(false); boardToggle.hidden = true; }
+    else if ('IntersectionObserver' in window) {
+      new IntersectionObserver(entries => {
+        atlasVisible = entries[0].isIntersecting;
+        if (atlasVisible) startAtlas(); else stopAtlas();
+      },{threshold:.15}).observe(atlas);
+    } else startAtlas();
+    reduced.addEventListener('change', e => { if(e.matches){ stopAtlas(); atlasIndex=2; moveAtlasTask(false); boardToggle.hidden=true; } else { boardToggle.hidden=false; startAtlas(); } });
   </script>
 </body>
 </html>
