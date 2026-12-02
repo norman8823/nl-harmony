@@ -65,7 +65,28 @@ Optional per-task branches and read-only investigators are supported. See the [w
 
 ### Operating modes
 
-**Track only** supports ordinary interactive work with either provider. **Managed** adds approved execution, validation, review and corrections; one or both providers can be configured. **Off** disables automatic tracking for a repository.
+| Mode | Behavior |
+| --- | --- |
+| Off | Disable automatic tracking for a repository. |
+| Track only | Work directly in Claude Code or Codex while Harmony tracks tasks, progress and supported usage. |
+| Managed | Coordinate explicitly approved implementation, validation, independent review and corrections. |
+
+### Using one provider
+
+Harmony does not require two subscriptions. In Companion Settings, enable your preferred provider and choose **Track only** or **Managed** for the repository. Managed execution uses separate sessions for implementation and review when only one provider is enabled.
+
+| Capability | Codex only | Claude Code only |
+| --- | --- | --- |
+| Automatic task tracking and Kanban | Supported | Supported |
+| Persistent task context | Supported | Supported |
+| Recorded task-level token usage | When available | When available |
+| Weekly allowance | Native Codex interface | Periodic native CLI `/usage` check |
+| Managed execution | Supported | Supported |
+
+To enable tracking, install the appropriate integration from the Harmony environment (`nlh codex install` or `nlh claude install`), review any required hook permissions and restart the coding-agent session. Open a repository in your agent and select **Track only** in Companion Settings.
+
+Claude's allowance readings depend on its native CLI output rather than a versioned usage API, so readings may be delayed or unavailable. Missing measurements remain unknown.
+
 
 ### Set up the full multi-agent workflow
 
