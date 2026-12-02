@@ -272,7 +272,14 @@ Status: confirmed.
   not supply browser evidence, fixtures, execution approval or implementation.
   The new DOM tests do not establish pixel layout or actual provider success.
 - Related lessons / recurrence history: Assigns an ID to the prior "Definition
-  drafts belong to intake, not execution" lesson, preserving its original
+  drafts belong to intake, not execution" lesson. In #235 (2026-12-01),
+  missing validation still sent the operator to Settings to supply a command
+  and working directory. The earlier browser test explicitly expected that
+  detour. When discovery is inconclusive, let the preparing agent inspect the
+  repository and propose checks, then show them with the existing execution
+  terms. Preparation alone must leave dispatch and approval untouched.
+  The passing and failing managed journeys in `test_project_setup.py` exercise
+  real native commands with simulated providers. Earlier evidence follows.
   `.workflow/evidence/task-169/` evidence (34 intake checks and 16 live cards).
   See LL-0004 for the limits of passing readiness tests.
 
@@ -346,6 +353,11 @@ Status: confirmed.
   separate required procedure after integration. Documentation changes require a
   new source manifest even when runtime code is unchanged.
   In #49, root-suite subprocess imports again required an absolute PYTHONPATH.
+  In #235 (2026-12-01), the bridge and MCP suites again lost the checkout
+  when their subprocesses changed directory. The earlier guidance was absent
+  from the local test invocation. Supplying the absolute checkout on PYTHONPATH
+  made all 38 cases pass. This confirms source-tree behavior only. See
+  `.workflow/evidence/task-235/`.
   After integration with PR #48, two public-export audits failed on its completion
   notification fixture. Untouched accepted main first failed earlier on an
   existing fixture syntax error; correcting only that error in a disposable

@@ -816,7 +816,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, self.server.tour_state())
             return
         if path == "/api/setup":
-            self._json(200, self.server.setup_state())
+            self._json(200, self.server.setup_state(check_auth=self.path == "/api/setup?check_auth=1"))
             return
         if path == "/api/board":
             self._json(200, self._board_payload())
@@ -965,6 +965,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/tour":
             try:
                 data = self._body()
+                if data == {"status": "started"}:
+                    try:
+                        onboarding.save_state(self.board.workflow, {"tour": {"version": 1, "status": "started",
+                                              "updated_at": now_iso()}}, first_launch=True)
+                        claimed = True
+                    except FileExistsError:
+                        claimed = False
+                    self._json(200, {**self.server.tour_state(), "claimed": claimed})
+                    return
                 if set(data) != {"status"} or data["status"] not in ("completed", "skipped"):
                     raise store.StoreError("tour accepts only status completed or skipped")
                 self.server.save_tour_state(data["status"])
@@ -1852,9 +1861,10 @@ class Handler(BaseHTTPRequestHandler):
         """Show (or record, unreviewed) what preparing this definition needs. Nothing is saved or started."""
         try:
             payload = self._body()
-            store._refuse_fields(payload, ("expected_revision",))
+            store._refuse_fields(payload, ("expected_revision", "validation_checks", "project_path"))
             result = task_readiness.prepare(self.board, task_id, expected_revision=payload.get("expected_revision"),
-                                            now=now_iso(), via="companion")
+                                            now=now_iso(), via="companion", validation_checks=payload.get("validation_checks"),
+                                            project_path=payload.get("project_path"))
         except store.StaleEdit as exc:
             self._error(exc.code, exc.message, stale=True, stored_revision=exc.actual)
             return
@@ -2589,8 +2599,8 @@ class BoardServer(ThreadingHTTPServer):
     def setup_path(self) -> Path:
         return self.board.workflow / "onboarding.json"
 
-    def setup_state(self) -> dict:
-        report = onboarding.readiness_report()
+    def setup_state(self, *, check_auth=False) -> dict:
+        report = onboarding.readiness_report(check_auth=check_auth)
         preferences = None
         with contextlib.suppress(task_queue.QueueError):
             queue = task_queue.QueueStore(self.board.workflow).load()
@@ -2603,8 +2613,8 @@ class BoardServer(ThreadingHTTPServer):
 
     def tour_state(self) -> dict:
         tour = onboarding.read_state(self.board.workflow).get("tour")
-        if not isinstance(tour, dict) or tour.get("status") not in ("completed", "skipped"):
-            return {"status": "not_started"}
+        if not isinstance(tour, dict) or tour.get("status") not in ("started", "completed", "skipped"):
+            return {"status": "not_started", "first_launch": not self.setup_path.exists()}
         return {"status": tour["status"]}
 
     def save_tour_state(self, status: str) -> None:

@@ -58,6 +58,10 @@ human review. Batch persistence needs no per-card Save confirmation and does not
 move cards into the execution queue. Proposal creation alone does not make a card
 ready for execution.
 
+## Prepare missing validation for managed work
+
+Check task readiness. Reuse configured and automatically detected checks. If validation is missing, inspect the assigned repository’s test files, manifests and CI commands. Supply the evidence-backed commands to `prepare_task_definition` with the latest revision, the assigned absolute `project_path`, and `validation_checks` (each check has an argv list and repository-relative cwd). Include every required component. This prepares the missing project profile without running the commands. The operator reviews the commands with scope, permissions and budget at **Approve & start** or **Approve & queue**. If the repository gives insufficient evidence for a check, report the missing evidence and leave execution blocked.
+
 ## Boundary after intake
 
 The user reviews the concrete definition without needing to compose card fields.

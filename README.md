@@ -6,7 +6,7 @@
 
 Harmony adds a persistent task model and deterministic workflow coordination to native coding-agent CLIs. Developers can track ordinary interactive sessions or approve managed work that uses distinct implementation and independent review roles.
 
-[Product overview](https://norman8823.github.io/nl-harmony/) · [Release v0.1.1rc1](https://github.com/norman8823/nl-harmony/releases/tag/v0.1.1rc1) · [MIT License](LICENSE)
+[Product overview](https://norman8823.github.io/nl-harmony/) · [Release v0.1.1rc2](https://github.com/norman8823/nl-harmony/releases/tag/v0.1.1rc2) · [MIT License](LICENSE)
 
 ## Install and start
 
@@ -17,10 +17,10 @@ Requires macOS or Linux, Python 3.11+, Git, and at least one installed and authe
 Paste into Claude Code or Codex:
 
 ```text
-Install Harmony using the instructions at https://norman8823.github.io/nl-harmony/install/0.1.1rc1.md. Ask before making changes, verify installation, and return the local Harmony Companion URL.
+Install Harmony using the instructions at https://norman8823.github.io/nl-harmony/install/0.1.1rc2.md. Ask before making changes, verify installation, and return the local Harmony Companion URL.
 ```
 
-The [versioned installation guide](docs/install/0.1.1rc1.md) also includes manual commands and wheel checksum verification.
+The [versioned installation guide](docs/install/0.1.1rc2.md) also includes manual commands and wheel checksum verification.
 
 ### Work from any repository
 

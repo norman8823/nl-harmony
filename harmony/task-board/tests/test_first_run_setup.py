@@ -34,7 +34,7 @@ class FirstRunSetup(KickoffFixture):
         self.assertNotIn('setup', row)
         ticket = self.path(5).read_bytes()
         action = next(a for a in self.readiness()['actions'] if a['id'] == 'configure')
-        self.assertEqual((action['kind'], action['project_path']), ('configure_project', str(self.repo)))
+        self.assertEqual((action['kind'], action['project_path']), ('guidance', str(self.repo)))
         with mock.patch.object(server.Handler, '_advance_queue') as advance:
             status, payload = self.post_settings(setup_retry=True)
             self.assertEqual(status, 200, payload)

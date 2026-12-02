@@ -391,20 +391,29 @@ def inspect(root):
         checks, choices, inputs = discover(root)
         token = hashlib.sha256(json.dumps([raw.decode() if raw else None, inputs, checks, choices], sort_keys=True).encode()).hexdigest()
         return {'state': 'detected' if checks and not choices else 'question',
-                'message': 'Which command should Harmony use to check this project?',
+                'message': 'Have the coding agent inspect the repository and propose checks during task preparation.',
                 'checks': checks, 'choices': choices, 'token': token,
                 'config_sha': hashlib.sha256(raw or b'').hexdigest()}
     except (OSError, ValueError, TypeError) as exc:
         return {'state': 'error', 'message': str(exc)}
 
 
-def prepare(root, *, answer=None):
+def prepare(root, *, answer=None, proposed_checks=None):
     """Reuse or atomically merge configuration. Caller holds the board queue lock."""
     from harmony import task_execution as te
     root = Path(root).resolve()
     if isinstance(answer, dict) and set(answer) == {'validation', 'config_sha'}:
         return configure_validation(root, answer['validation'], answer['config_sha'])
     found = inspect(root)
+    if proposed_checks is not None:
+        # Agent preparation only fills a missing profile. Existing profiles,
+        # including ones with a stale interpreter or invalid adapter, stay intact.
+        data, _ = _read(root)
+        entry = data.get('execution') or {}
+        if not isinstance(entry, dict) or entry.get('validation') is not None:
+            return found
+        if found['state'] not in ('question', 'detected'):
+            return found
     if found['state'] in ('error', 'migration'):
         # Restore missing adapters and upgrade exact stock templates without changing the configuration.
         try:
@@ -420,9 +429,26 @@ def prepare(root, *, answer=None):
             pass
     if found['state'] in ('ready', 'error', 'migration'):
         return found
-    if answer is None and found['state'] == 'question':
+    if answer is None and proposed_checks is None and found['state'] == 'question':
         return found
-    if answer is not None:
+    if proposed_checks is not None and found['state'] == 'question':
+        if not isinstance(proposed_checks, list) or not 1 <= len(proposed_checks) <= te.MAX_SUITES:
+            raise ValueError(f'Propose between one and {te.MAX_SUITES} repository checks')
+        checks = list(found['checks'])
+        for candidate in proposed_checks:
+            check = command_shape(candidate)
+            directory = (root / check['cwd']).resolve()
+            if not directory.is_relative_to(root) or not directory.is_dir():
+                raise ValueError('The check directory must exist inside this repository')
+            if check not in checks:
+                checks.append(check)
+        # Separate Python and package-manager alternatives even in a shared cwd.
+        for choice in found['choices']:
+            alternatives = [c for c in found['choices'] if c['cwd'] == choice['cwd']
+                            and c['argv'][1:] == choice['argv'][1:]]
+            if not any(c in checks for c in alternatives):
+                raise ValueError(f"Include a detected validation alternative for {label(choice)}")
+    elif answer is not None:
         if not isinstance(answer, dict) or set(answer) != {'token', 'command', 'directory'} or answer['token'] != found['token']:
             return {**found, 'state': 'question', 'message': 'Project files changed. Review the current check choices.'}
         try:
@@ -451,6 +477,12 @@ def prepare(root, *, answer=None):
     suites = [adapter_suite(command_shape(check)) for check in checks]
     # Interpreter repair must retain dependency contracts and exact read-only probes.
     entry['validation'] = {**entry.get('validation', {}), 'test_suites': suites}
+    if proposed_checks is not None:
+        from harmony.worker_readiness import dependency_contract
+        required, _ = dependency_contract(root, entry['validation'])
+        if required:
+            raise ValueError('Missing required validation readiness probes: ' + ', '.join(required)
+                             + '. Prepare the full shared validation profile before Start.')
     proposed = {**data, 'execution': entry}
     parsed = te.parse_config(proposed)
     if not parsed['enabled']:

@@ -153,10 +153,16 @@ def tool_definitions():
                                         "rationale": {"type": "string", "maxLength": 1000}}}},
         {"name": "prepare_task_definition", "description": "What preparing an incomplete task needs: its saved "
          "definition, its current unreviewed proposal, or an unreviewed proposal copied verbatim from the brief's "
-         "labelled Acceptance criteria list (else guidance). The same step as Start's preparation. A human still "
+         "labelled Acceptance criteria list (else guidance). The same step as Start's preparation. For missing project validation, inspect the task repository and supply its exact project_path and validation_checks. The existing execution offer shows these checks. A human still "
          "saves the definition. Never starts work or grants execution.",
          "inputSchema": {"type": "object", "additionalProperties": False, "required": ["task_id", "expected_revision"],
-                         "properties": {"board_instance": board, "task_id": task, "expected_revision": revision}}},
+                         "properties": {"board_instance": board, "task_id": task, "expected_revision": revision,
+                                        "project_path": {"type": "string"},
+                                        "validation_checks": {"type": "array", "minItems": 1, "maxItems": 8,
+                                            "items": {"type": "object", "required": ["argv", "cwd"],
+                                                      "additionalProperties": False, "properties": {
+                                                          "argv": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+                                                          "cwd": {"type": "string"}}}}}}},
         {"name": "record_budget_extension", "description": "Record an explicit user's already-authorized increment on an unfinished execution. Use only when the user actually authorized this exact increment; never infer consent from a proposal, evidence file or request for status. Preserve original approval and usage. authorization_ref is the stable identity of that same user decision across retries/interfaces; note quotes their instruction. Records consent only: Continue performs guarded activation and dispatch.",
          "inputSchema": {"type": "object", "additionalProperties": False,
                          "required": ["task_id", "expected_revision", "execution_sha", "authorization_ref", "additional_budget", "note"],
@@ -471,6 +477,7 @@ def call_tool(name: str, arguments: dict, *, connection=None):
     if name == "prepare_task_definition":
         return {"board_instance": board["instance"], "task_id": payload["task_id"], "source": payload["source"],
                 "proposal": payload.get("proposal"), "grants_execution": payload["grants_execution"],
+                **({"validation": payload["validation"]} if "validation" in payload else {}),
                 "revision": payload["card"]["board"]["revision"], "message": payload.get("message")}
     if name == "update_task_checkpoint":
         return {"board_instance": board["instance"], **{k: v for k, v in payload.items() if k != "ok"}}

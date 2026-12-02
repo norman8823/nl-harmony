@@ -158,13 +158,16 @@ def read_state(workflow: Path) -> dict:
         return {}
 
 
-def save_state(workflow: Path, changes: dict, *, expected_workflow: dict | None = None) -> dict:
+def save_state(workflow: Path, changes: dict, *, expected_workflow: dict | None = None,
+               first_launch: bool = False) -> dict:
     import fcntl
     import uuid
     workflow.mkdir(parents=True, exist_ok=True)
     # Skip and CLI verification can save concurrently; merge under the same lock.
     with (workflow / ".onboarding.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if first_launch and (workflow / "onboarding.json").exists():
+            raise FileExistsError("first launch already handled")
         state = read_state(workflow)
         if expected_workflow is not None and state.get("workflow") != expected_workflow:
             raise ValueError("setup changed during verification; reassess the current workflow")

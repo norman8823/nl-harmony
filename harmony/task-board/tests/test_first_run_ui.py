@@ -13,6 +13,11 @@ from harmony import project_settings
 class FirstRunPage(KickoffFixture):
     page = ui.CompanionPage.page
 
+    def setUp(self):
+        super().setUp()
+        # These journeys resume a prepared task after the initial tour.
+        self.assertEqual(self.call("POST", "/api/tour", {"status": "skipped"})[0], 200)
+
     def test_recover_configure_and_request_exact_offer_from_inspect(self):
         self.recovery_flow(paused=False)
 
@@ -45,9 +50,11 @@ class FirstRunPage(KickoffFixture):
         before = self.ticket(5)
         self.assertTrue(before["definition_provenance"]["reviewed"])
         command = "python3 -B -m unittest discover"
-        retry = '[data-action="retry-setup"]'
-        question = ".project-check-choice input"
-        settings_project = "document.activeElement.closest('.settings-project')?.dataset.project"
+        preparation = {"project_path": str(self.repo), "expected_revision": before["board"]["revision"] + 1,
+                       "validation_checks": [{"argv": command.split(), "cwd": "."}]}
+        agent_prepare = ("fetch('/api/tasks/5/definition/prepare', {method:'POST', "
+                         "headers:{'Content-Type':'application/json'}, body:" + json.dumps(json.dumps(preparation))
+                         + "}).then(async r => {if (!r.ok) throw Error(await r.text())})")
         link = '#lanes .lane[data-stage="Blocked"] .card[data-id="5"] .inspect'
         steps = [
             {"waitFor": f"!!document.querySelector('{link}')"}, {"click": link},
@@ -55,12 +62,9 @@ class FirstRunPage(KickoffFixture):
             {"click": ".preparation-details > summary"},
             {"snapshot": "blocked"}, {"click": ".prep-action-reopen_pre_run"},
             {"waitFor": "document.querySelector('.approval-result')?.textContent.includes('Returned to To Do')"},
-            {"snapshot": "unblocked"}, {"click": ".prep-action-configure"},
-            {"waitFor": f"document.activeElement.matches('{retry}') && {settings_project} === {json.dumps(str(self.repo))}"},
-            {"click": retry}, {"waitFor": f"document.activeElement.matches('{question}')"},
-            {"type": question, "text": command}, {"click": ".project-check-choice button[type=submit]"},
-            {"waitFor": "document.activeElement.id === 'setup-close' && !!document.querySelector('.prep-action-request_execution')"},
-            {"click": "#setup-close"}, {"snapshot": "configured"},
+            {"snapshot": "unblocked"}, {"eval": agent_prepare}, {"eval": "window.__app.loadInspect()"},
+            {"waitFor": "!!document.querySelector('.prep-action-request_execution')"},
+            {"snapshot": "configured"},
             {"click": ".prep-action-request_execution"},
             {"waitFor": "document.querySelector('.execution-confirmation[open]')?.textContent.includes('Addition returns the sum')"},
             {"eval": "if(document.querySelector('.execution-confirmation .primary')) throw Error('Prepare offered standalone approval')"},
@@ -75,13 +79,10 @@ class FirstRunPage(KickoffFixture):
         self.assertIn("Inspect execution terms", shots["configured"]["visibleReport"])
         writes = shots["offered"]["requests"]
         self.assertEqual([(r["method"], r["path"]) for r in writes], [
-            ("POST", "/api/tasks/5/reopen-pre-run"), ("POST", "/api/projects"),
-            ("POST", "/api/projects"), ("POST", "/api/tasks/5/managed-review/preview")])
+            ("POST", "/api/tasks/5/reopen-pre-run"), ("POST", "/api/tasks/5/definition/prepare"),
+            ("POST", "/api/tasks/5/managed-review/preview")])
         self.assertEqual(writes[0]["body"], {"expected_revision": before["board"]["revision"]})
-        for write in writes[1:3]:
-            self.assertTrue(write["body"]["setup_retry"])
-            self.assertEqual(write["body"]["paused"], paused)
-        self.assertEqual(writes[2]["body"]["setup_answer"]["command"], command)
+        self.assertEqual(writes[1]["body"], preparation)
         after = self.ticket(5)
         for field in ("scope", "acceptance_criteria", "definition_provenance", "authorization"):
             self.assertEqual(after[field], before[field], field)

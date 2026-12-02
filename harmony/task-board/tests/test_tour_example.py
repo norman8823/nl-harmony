@@ -7,7 +7,7 @@ from unittest import mock
 from pathlib import Path
 
 from test_board_observability import BoardFixture, server
-from test_companion_ui import CHROME, run_browser
+from test_companion_ui import CHROME, run_browser, setup_body
 
 
 def example_steps(evidence, label):
@@ -48,7 +48,7 @@ def example_steps(evidence, label):
         {"waitFor": "document.getElementById('tour-loading').hidden && document.getElementById('tour-count').textContent==='5 of 5'"},
         {"eval": "new Promise(resolve=>setTimeout(resolve,3100))"},
         {"eval": "assertTourMode(); if(historyReads.length) throw Error('tour reads history '+historyReads); if(fixtureReads!==1) throw Error('fixture cache dependency/repeated load'); if(obsSelection!==beforeTour.selection || localStorage.getItem('harmony.observability.task')!==beforeTour.stored || JSON.stringify((obsLast?.views||[]).map(v=>v.task_id))!==beforeTour.realIds || JSON.stringify((obsLast?.cards||[]).map(c=>c.id))!==beforeTour.cards) throw Error('example leaked into real data'); if(document.documentElement.scrollWidth>innerWidth) throw Error('overflow'); inExample=false;"},
-        {"click": "#tour-finish"},
+        {"click": "#tour-close"},
         {"waitFor": "!document.getElementById('product-tour').open && document.getElementById('tour-example').hidden"},
         {"eval": "if(document.body.classList.contains('tour-active') || getComputedStyle(document.querySelector('.shell')).backgroundImage!==beforeTour.background) throw Error('tour styling not removed'); if(!document.getElementById('run-state').getBoundingClientRect().height || location.hash!==beforeTour.hash || obsSelection!==beforeTour.selection || localStorage.getItem('harmony.observability.task')!==beforeTour.stored) throw Error('live state not restored'); if(document.querySelector('#overview [data-inspect=\"9101\"]') || document.querySelector('#lanes [data-id=\"9101\"]')) throw Error('sample leaked on exit');"},
     ]
@@ -67,6 +67,45 @@ def example_steps(evidence, label):
 
 @unittest.skipUnless(CHROME, "actual Chrome required for bundled tour proof")
 class BundledTourBrowser(BoardFixture):
+    def test_first_launch_repeat_skip_and_provider_destinations(self):
+        origin = f"http://127.0.0.1:{self.port}"
+        def browser(steps):
+            result = run_browser(self, origin=origin, steps=[{"viewport": {"width": 1280, "height": 900}}, {"goto": "#observability"}, *steps])
+            self.assertEqual(result["errors"], [])
+        browser([{"waitFor": "tourDialog.open && !setupDialog.open"}])
+        self.assertEqual(self.httpd.tour_state()["status"], "started")
+        self.assertFalse(json.loads(self.request("POST", "/api/tour", {"status": "started"})[1])["claimed"])
+        browser([{"waitFor": "obsLast !== null && setupResponseKey !== null && !tourDialog.open && !setupDialog.open"},
+                 {"click": "#tour-open"}, {"click": "#tour-close"},
+                 {"waitFor": "tourPreference === 'skipped' && !tourDialog.open"}])
+        self.assertEqual(self.httpd.tour_state()["status"], "skipped")
+
+        for connected, primary, secondary in [
+            ((), "Connect Codex", "Connect Claude Code"),
+            (("codex",), "Go to Tasks", "Connect Claude Code"),
+            (("claude",), "Go to Tasks", "Connect Codex"),
+            (("codex", "claude"), "Go to Tasks", None),
+        ]:
+            with self.subTest(connected=connected):
+                def setup(*, check_auth=False):
+                    auth = {p: "authenticated" for p in connected} if check_auth else {}
+                    return setup_body(auth=auth)
+                with mock.patch.object(self.httpd, "setup_state", side_effect=setup):
+                    for action in (["finish", "alternative"] if secondary else ["finish"]):
+                        label = secondary if action == "alternative" else primary
+                        destination = "codex" if label == "Connect Codex" else "claude"
+                        browser([{"waitFor": "obsLast !== null && setupResponseKey !== null && !tourDialog.open && !setupDialog.open"},
+                                 {"click": "#tour-open"}, *[{"click": "#tour-next"} for _ in range(4)],
+                                 {"waitFor": f"document.querySelector('#tour-finish').textContent === {primary!r} && !document.querySelector('#tour-finish').disabled"},
+                                 {"eval": ("if (!document.querySelector('#tour-alternative').hidden) throw Error('unexpected alternate')"
+                                           if not secondary else f"if (document.querySelector('#tour-alternative').hidden || document.querySelector('#tour-alternative').textContent !== {secondary!r}) throw Error('wrong alternate')")},
+                                 {"click": "#tour-" + action},
+                                 {"waitFor": ("location.hash === '#kanban' && !tourDialog.open && !setupDialog.open"
+                                              if label == "Go to Tasks" else
+                                              f"setupDialog.open && document.activeElement.closest('[data-provider={destination}]') && !document.querySelector('#setup-troubleshooting').open")},
+                                 {"eval": "if(performance.getEntriesByType('resource').some(r=>r.name.includes('/api/codex-tool-consent'))) throw Error('onboarding requested tool consent')"}])
+        self.assertEqual(self.httpd.tour_state()["status"], "completed")
+
     def test_cold_tour_does_not_wait_for_initial_history_response(self):
         evidence = Path(os.environ.get("HARMONY_BROWSER_EVIDENCE", self.tmp / "browser"))
         evidence.mkdir(parents=True, exist_ok=True)

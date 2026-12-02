@@ -275,11 +275,11 @@ function awaitingManagedApproval(card) {
   return false;
 }
 
-function managedRunDetails(offer, key) {
+function managedRunDetails(offer, key, showChecks = true) {
   const content = el("div");
-  content.append(el("p", "hint", "Repository: " + offer.project_root), roleSettings(offer),
-    el("p", "hint", "Checks: " + (offer.validation?.commands || []).join("; ")),
-    el("p", "hint", "Corrections: " + offer.correction_ceiling
+  content.append(el("p", "hint", "Repository: " + offer.project_root), roleSettings(offer));
+  if (showChecks) content.append(el("p", "hint", "Checks: " + (offer.validation?.commands || []).join("; ")));
+  content.append(el("p", "hint", "Corrections: " + offer.correction_ceiling
       + (offer.budget ? ". Limits: " + Object.entries(offer.budget).map(([k,v]) => k.replace(/_/g, " ") + " " + v).join("; ") : "")));
   if (workerReadinessDetails(offer)) content.append(workerReadinessDetails(offer));
   return reportDetails("Run details", key, content, "report-details managed-run-details");
@@ -1867,7 +1867,9 @@ async function showExecutionTerms(card, intent, button) {
     const label = intent === "queue" ? "Approve & queue" : "Approve & start";
     dialog.setAttribute("aria-label", intent ? label : "Proposed execution");
     dialog.append(el("h2", null, card.title), el("p", null, shown.offer.scope),
-      el("strong", null, "Acceptance criteria"), definitionList(shown.offer.acceptance_criteria, "No criteria recorded"), managedRunDetails(shown.offer, "confirm-" + card.id));
+      el("strong", null, "Acceptance criteria"), definitionList(shown.offer.acceptance_criteria, "No criteria recorded"),
+      el("strong", null, "Validation checks"), definitionList(shown.offer.validation.commands, "No checks configured"),
+      managedRunDetails(shown.offer, "confirm-" + card.id, false));
     for (const [key, label] of [["in_scope", "In scope"], ["out_of_scope", "Out of scope"]]) {
       const items = shown.definition.scope?.[key];
       if (items?.length) dialog.append(el("strong", null, label), definitionList(items, ""));
@@ -2091,6 +2093,11 @@ async function loadTourPreference() {
   try {
     const response = await api("/api/tour");
     tourPreference = response.status;
+    if (response.first_launch && !tourDialog.open && !tourSaving) {
+      const saved = await api("/api/tour", {method: "POST", body: JSON.stringify({status: "started"})});
+      tourPreference = saved.status;
+      if (saved.claimed && !tourDialog.open && !tourSaving) openTour();
+    }
     updateTourOffer();
   } catch (_) { /* Replay remains available; an unknown preference never forces an invitation. */ }
 }
@@ -2323,7 +2330,32 @@ async function renderTour() {
   document.getElementById("tour-caption").hidden = stepIndex > 0;
   document.getElementById("tour-back").disabled = stepIndex === 0;
   document.getElementById("tour-next").hidden = stepIndex === tourSteps.length - 1;
-  document.getElementById("tour-finish").hidden = stepIndex !== tourSteps.length - 1;
+  const finish = document.getElementById("tour-finish");
+  const alternative = document.getElementById("tour-alternative");
+  alternative.hidden = true;
+  finish.hidden = stepIndex !== tourSteps.length - 1;
+  if (!finish.hidden) {
+    finish.textContent = "Checking connections…";
+    finish.disabled = true;
+    api("/api/setup?check_auth=1").then(response => {
+      if (version !== tourRenderVersion) return;
+      const check = id => response.checks.find(item => item.id === id);
+      const missing = setupProviders.filter(provider =>
+        setupProviderStatus(provider, check, response.authentication?.[provider.id])[0] !== "ok");
+      const primary = missing.length === setupProviders.length ? missing.shift() : null;
+      finish.textContent = primary ? "Connect " + primary.name : "Go to Tasks";
+      finish.dataset.destination = primary?.id || "tasks";
+      if (missing.length) {
+        alternative.textContent = "Connect " + missing[0].name;
+        alternative.dataset.destination = missing[0].id;
+        alternative.hidden = false;
+      }
+    }).catch(() => {
+      if (version !== tourRenderVersion) return;
+      finish.textContent = "Open provider settings";
+      finish.dataset.destination = "settings";
+    }).finally(() => { if (version === tourRenderVersion) finish.disabled = false; });
+  }
   [...document.querySelectorAll("#tour-progress li")].forEach((dot, i) => {
     dot.setAttribute("aria-label", (i + 1) + ": " + tourSteps[i].title);
     if (i === stepIndex) dot.setAttribute("aria-current", "step"); else dot.removeAttribute("aria-current");
@@ -2360,7 +2392,7 @@ async function renderTour() {
 }
 
 function openTour(event) {
-  if (tourSaving) return;
+  if (tourSaving || tourDialog.open) return;
   tourSessionActive = true;
   document.body.classList.add("tour-active");
   tourStep = 0;
@@ -2430,7 +2462,23 @@ document.getElementById("tour-start").addEventListener("click", openTour);
 document.getElementById("setup-tour-start").addEventListener("click", openTour);
 document.getElementById("tour-not-now").addEventListener("click", () => dismissTour("skipped"));
 document.getElementById("tour-close").addEventListener("click", () => dismissTour("skipped"));
-document.getElementById("tour-finish").addEventListener("click", () => dismissTour("completed"));
+async function finishTour(event) {
+  if (tourSaving) return;
+  const destination = event.currentTarget.dataset.destination;
+  await dismissTour("completed");
+  if (destination === "tasks") {
+    showTab("kanban");
+    document.getElementById("tab-kanban").focus();
+  } else {
+    document.getElementById("setup-troubleshooting").open = false;
+    setupDialog.dataset.connectProvider = destination;
+    await loadSetup(true);
+    const row = document.querySelector('#setup-checks [data-provider="' + destination + '"]');
+    row?.querySelector("a")?.focus();
+  }
+}
+document.getElementById("tour-finish").addEventListener("click", finishTour);
+document.getElementById("tour-alternative").addEventListener("click", finishTour);
 document.getElementById("tour-back").addEventListener("click", () => { if (tourStep > 0) { tourStep--; renderTour(); } });
 document.getElementById("tour-next").addEventListener("click", () => { if (tourStep < tourSteps.length - 1) { tourStep++; renderTour(); } });
 tourDialog.addEventListener("cancel", event => { event.preventDefault(); dismissTour("skipped"); });
@@ -2461,7 +2509,6 @@ document.addEventListener("keydown", event => {
     document.getElementById(event.key === "ArrowRight" ? "tour-next" : "tour-back").click();
   }
 });
-loadTourPreference();
 
 let setupResponseKey = null;
 let projectsRevision = null;
@@ -2521,7 +2568,7 @@ function renderManagedGuide() {
     el("li", null, "Select providers below. One provider handles all workflow roles; both use Claude and Codex together."),
     el("li", null, project.execution_configured
       ? "Project execution settings are present. Each task checks its own readiness before starting."
-      : "Harmony prepares this project’s checks automatically. Resolve any question in its project row above."),
+      : "Harmony detects project checks automatically. Your coding agent can propose missing checks during task preparation."),
     el("li", null, "Create your first task in the Codex CLI. Then review its scope and checks in Harmony and use Start to approve the managed run."));
   document.getElementById("managed-guide-cli-location").textContent = "Open a terminal in " + project.path + ", run codex, and paste this prompt:";
   document.getElementById("managed-guide-prompt").textContent = "Help me define my first small Harmony task for " + project.path + ". Ask what I want to build or fix, agree the scope and acceptance criteria with me, then create the task through the connected Harmony tools. Do not implement or start a managed run yet.";
@@ -2549,7 +2596,7 @@ function renderProjects(response, force = false) {
   if (!force && (key === projectsKey || list.contains(document.activeElement)
       || document.getElementById("project-discovery").contains(document.activeElement))) return;
   projectsKey = key;
-  if (document.getElementById("setup-wizard")?.open) loadCodexToolConsent();
+  if (setupDialog.open && document.getElementById("setup-troubleshooting").open) loadCodexToolConsent();
   projectsRevision = response.revision;
   knownProjects = response.projects;
   renderProjectDiscovery();
@@ -2614,7 +2661,7 @@ function renderProjects(response, force = false) {
     row.append(heading, el("p", "hint project-mode-description", description));
     const status = project.mode !== "managed" ? null
       : project.paused ? "Managed workflows paused · tracking continues"
-      : project.setup?.state === "question" ? "One choice needed to finish Managed setup"
+      : project.setup?.state === "question" ? "Validation checks will be prepared with the task"
       : project.setup?.state === "error" ? project.setup.message
       : response.provider_problem ? response.provider_problem
       : !project.execution_configured ? "Managed setup needs attention"
@@ -2630,45 +2677,6 @@ function renderProjects(response, force = false) {
       retry.disabled = projectsBusy;
       retry.addEventListener("click", () => saveProject(project, "managed", project.paused, {setup_retry: true}));
       row.append(retry);
-    }
-    if (project.mode === "managed" && project.setup?.state === "question") {
-      const form = el("form", "project-check-choice");
-      form.append(el("p", "hint", project.setup.message));
-      const command = el("input");
-      command.required = true;
-      command.placeholder = "e.g. python3 -m pytest -q";
-      command.setAttribute("aria-label", project.name + " check command");
-      const directory = el("input");
-      directory.value = ".";
-      directory.setAttribute("aria-label", project.name + " check directory");
-      if (project.setup.choices?.length) {
-        const options = el("select");
-        options.setAttribute("aria-label", project.name + " detected check choices");
-        const placeholder = el("option", null, "Choose a detected check or enter a command");
-        placeholder.value = "";
-        options.append(placeholder);
-        project.setup.choices.forEach((check, index) => {
-          const option = el("option", null, check.argv.join(" ") + " · " + check.cwd);
-          option.value = String(index);
-          options.append(option);
-        });
-        options.addEventListener("change", () => {
-          if (options.value === "") return;
-          const choice = project.setup.choices[Number(options.value)];
-          command.value = choice.argv.join(" "); directory.value = choice.cwd;
-        });
-        form.append(options);
-      }
-      const commandLabel = el("label", null, "Test command"); commandLabel.append(command);
-      const directoryLabel = el("label", null, "Run from (relative to this repository)"); directoryLabel.append(directory);
-      const apply = el("button", "primary small", "Use these checks"); apply.type = "submit";
-      form.append(commandLabel, directoryLabel, apply);
-      form.addEventListener("submit", event => {
-        event.preventDefault();
-        saveProject(project, "managed", project.paused, {setup_retry: true, setup_answer: {
-          token: project.setup.token, command: command.value, directory: directory.value}});
-      });
-      row.append(form);
     }
     const providers = Object.entries(project.providers || {});
     if (providers.length) row.append(el("p", "hint", "Last seen · " + providers.map(([provider, at]) =>
@@ -2738,7 +2746,7 @@ function projectRow(path) {
 }
 
 function projectSetupControl(row) {
-  return row.querySelector(".project-check-choice select, .project-check-choice input, [data-action='retry-setup']")
+  return row.querySelector("[data-action='retry-setup']")
     || row.querySelector("select");
 }
 
@@ -2860,7 +2868,7 @@ async function loadSetup(open = false, quiet = false) {
   if (!quiet) claudeOnly.hidden = claudeNext.hidden = true;
   if (!quiet) document.getElementById("setup-copy").textContent = "Copy";
   if (open && !setupDialog.open) setupDialog.showModal();
-  if (open) loadCodexToolConsent();
+  if (open && document.getElementById("setup-troubleshooting").open) loadCodexToolConsent();
   loadProjects();
   if (!quiet) list.replaceChildren(el("li", null, "Checking prerequisites…"));
   try {
@@ -2924,7 +2932,7 @@ async function loadSetup(open = false, quiet = false) {
       next.hidden = true;
     }
     // A dismissal saved in this page also holds if a later read loses it.
-    if (!quiet && !response.dismissed && !setupDismissed && !setupDialog.open && !tourDialog.open) setupDialog.showModal();
+    if (!quiet && (!tourPreference || tourPreference === "not_started") && !response.dismissed && !setupDismissed && !setupDialog.open && !tourDialog.open) setupDialog.showModal();
   } catch (_) {
     if (quiet) return;
     setupResponseKey = null;
@@ -2934,7 +2942,7 @@ async function loadSetup(open = false, quiet = false) {
   }
 }
 
-function setupRow(provider, check, auth) {
+function setupProviderStatus(provider, check, auth) {
   const cli = check(provider.id);
   // Prerequisites Harmony itself needs before this provider can take part.
   const missing = provider.id !== "codex" ? null
@@ -2957,6 +2965,11 @@ function setupRow(provider, check, auth) {
       ? "No sign-in was visible to Companion. Check in your normal terminal before signing in again."
       : null)];
   }
+  return [state, status, note];
+}
+
+function setupRow(provider, check, auth) {
+  const [state, status, note] = setupProviderStatus(provider, check, auth);
   const item = el("li", "setup-" + state);
   item.dataset.provider = provider.id;
   const heading = el("div", "setup-provider-heading");
@@ -2967,14 +2980,13 @@ function setupRow(provider, check, auth) {
     heading.append(label);
   }
   item.append(heading);
-  if (state === "missing") {
-    const link = el("a", "button-link small", provider.action[0]);
+  if (note) item.append(el("span", null, note));
+  if (state === "missing" || setupDialog.dataset.connectProvider === provider.id) {
+    const link = el("a", "button-link small", state === "missing" ? provider.action[0] : provider.name + " setup guide");
     link.href = provider.action[1];
     link.target = "_blank";
     link.rel = "noopener noreferrer";
     item.append(link);
-  } else if (note) {
-    item.append(el("span", null, note));
   }
   item.setAttribute("aria-label", provider.name + ": " + status);
   return item;
@@ -2997,10 +3009,14 @@ async function dismissSetup() {
     setupSaving = false;
   }
 }
+document.getElementById("setup-troubleshooting").addEventListener("toggle", event => {
+  if (event.currentTarget.open && setupDialog.open) loadCodexToolConsent();
+});
 document.getElementById("setup-open").addEventListener("click", () => loadSetup(true));
 document.getElementById("setup-recheck").addEventListener("click", () => loadSetup(false));
 document.getElementById("setup-close").addEventListener("click", dismissSetup);
 document.getElementById("setup-dismiss").addEventListener("click", dismissSetup);
+setupDialog.addEventListener("close", () => { delete setupDialog.dataset.connectProvider; });
 setupDialog.addEventListener("cancel", (event) => { event.preventDefault(); dismissSetup(); });
 document.getElementById("setup-codex-only").addEventListener("click", async () => {
   setupCodexOnly = true;
@@ -3019,7 +3035,7 @@ document.getElementById("setup-copy").addEventListener("click", async (event) =>
     document.getElementById("setup-result").textContent = "Copy unavailable. Select $harmony-setup above and paste it into Codex.";
   }
 });
-loadSetup(false);
+loadTourPreference().finally(() => loadSetup(false));
 
 /* ---- tabs: Observability (default) and Tasks (the board; tab id and #kanban route kept) ---- */
 

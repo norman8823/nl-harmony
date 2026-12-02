@@ -241,7 +241,12 @@ class CodexBridgeTests(unittest.TestCase):
 
     def test_intake_instructions_request_stated_criteria_and_route_legacy_cards_to_proposals(self):
         root = Path(codex_bridge.__file__).resolve().parents[1]
-        for name in ("AGENTS.md", "README.md", "docs/cli-reference.md"):
+        # The public overview links to the canonical CLI instructions.
+        readme = (root / "README.md").read_text(encoding="utf-8")
+        guides = ["AGENTS.md", "docs/cli-reference.md"]
+        if "(docs/cli-reference.md)" not in readme:
+            guides.append("README.md")
+        for name in guides:
             with self.subTest(name):
                 text = " ".join((root / name).read_text(encoding="utf-8").split())
                 for phrase in ("--criterion", "Never invent criteria", "nlh task prepare propose",

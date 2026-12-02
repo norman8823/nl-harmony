@@ -618,7 +618,7 @@ body[data-view="inspect"] .shell { width: min(1100px, calc(100% - 24px)); }
 .tour-stage-controls p { margin: 8px 0; font-size: 12px; line-height: 1.4; }
 #tour-workflow-image { display: block; width: 100%; height: auto; object-fit: contain; transform: translateY(-9.5744680851%); }
 .tour-topline > div { display: flex; align-items: center; gap: 10px; }
-#product-tour #tour-close { padding: 0 6px; border-color: transparent; background: transparent; color: var(--text); font-size: 20px; line-height: 1.2; }
+#product-tour #tour-close { padding: 4px 6px; border-color: transparent; background: transparent; color: var(--text); font-size: 13px; line-height: 1.2; }
 #product-tour #tour-close:focus-visible { outline: 2px solid var(--accent); }
 
 .workflow-original { color: #b7cceb; }
@@ -650,8 +650,8 @@ body[data-view="inspect"] .shell { width: min(1100px, calc(100% - 24px)); }
 #product-tour[data-contextual] #tour-title { font-size: 19px; margin: 12px 0 8px; letter-spacing: -.2px; }
 #product-tour[data-contextual] #tour-copy { font-size: 13px; line-height: 1.55; margin-bottom: 16px; }
 #product-tour[data-contextual] .tour-figure { display: none; }
-#product-tour[data-contextual] .tour-controls { gap: 10px; padding-top: 12px; }
-#product-tour[data-contextual] .tour-controls > div { gap: 6px; }
+#product-tour[data-contextual] .tour-controls { flex-wrap: wrap; gap: 10px; padding-top: 12px; }
+#product-tour[data-contextual] .tour-controls > div { flex-wrap: wrap; gap: 6px; }
 #product-tour[data-contextual] button { background: #28292e; color: var(--text); border-color: #61616b; padding: 6px 9px; font-size: 12px; }
 #product-tour[data-contextual] button.primary { background: var(--accent); color: #0b1020; border-color: var(--accent); }
 #product-tour[data-contextual] #tour-progress { gap: 5px; }
@@ -750,10 +750,6 @@ body.tour-active .tour-demo-heading > span { color: #b7cceb; }
 .settings-project-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 #settings-removed-projects-list { display: grid; gap: 6px; margin-top: 8px; }
 #managed-guide-prompt { white-space: pre-wrap; overflow-wrap: anywhere; }
-.project-check-choice { display: grid; gap: 8px; margin-top: 10px; }
-.project-check-choice label { display: grid; gap: 4px; }
-.project-check-choice input { width: 100%; box-sizing: border-box; }
-.project-check-choice button { justify-self: start; }
 .setup-recheck-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .kanban-managed-review { margin: 10px 0; padding-top: 10px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .kanban-managed-review .hint { margin: 6px 0; }

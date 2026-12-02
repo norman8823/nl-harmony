@@ -331,9 +331,9 @@ def reject(board, task_id: object, *, proposal_id: object, expected_revision: ob
 def _action(action_id: str, task_id: int, setup_project: str | None = None) -> dict:
     """A structured next step a UI renders as a control (never a command to copy)."""
     if action_id == "configure" and setup_project:
-        return {"id": "configure", "kind": "configure_project", "label": "Configure project validation",
+        return {"id": "configure", "kind": "guidance", "label": "Prepare validation checks",
                 "project_path": setup_project,
-                "detail": "Choose this repository’s test command in Settings, then return to the task."}
+                "detail": "Your coding agent prepares the repository checks. Review the commands with the execution offer."}
     if action_id == "migrate_project_checks" and setup_project:
         return {"id": action_id, "kind": "configure_project", "label": "Update project checks",
                 "project_path": setup_project,
@@ -391,7 +391,7 @@ def next_actions(task_id: int, checks: list, *, setup_project: str | None = None
 
 
 def prepare(board, task_id: object, *, expected_revision: object, now: str, via: str,
-            actor: str = PREPARER) -> dict:
+            actor: str = PREPARER, validation_checks=None, project_path=None) -> dict:
     """What a human needs to prepare this task's definition, recording at most one unreviewed proposal.
 
     A saved definition is reported as is; a current unreviewed proposal is reused; else the brief's labelled
@@ -402,9 +402,34 @@ def prepare(board, task_id: object, *, expected_revision: object, now: str, via:
     task_id = store.parse_task_id(task_id)
     if type(expected_revision) is not int:
         raise store.StoreError("expected_revision (an integer) is required")
+    if validation_checks is not None:
+        from harmony import project_settings, project_setup, task_projects, task_queue
+        # Use the same queue lock as Managed setup; never change mode, pause,
+        # approval, or queue membership when preparing a validation profile.
+        with task_queue.QueueStore(board.workflow).locked(), store._Lock(board.lock_path):
+            ticket = board.read_ticket(task_id)
+            rev = store._normalise_board(ticket.get("board"), ticket)["revision"]
+            if rev != expected_revision:
+                raise store.StaleEdit(task_id, expected_revision, rev)
+            root = task_projects.repository(board, task_id)
+            if not root or str(root) != project_path:
+                raise store.StoreError("Prepare checks for the task's current assigned project", code=409)
+            preference = project_settings.preference(board, root)
+            ledger = te.Ledger(board.workflow, task_id).load()
+            if (preference["mode"] != "managed" or preference.get("hidden") or _open_problem(ticket)
+                    or ledger.get("active") or ledger.get("pending_intent")):
+                raise store.StoreError("Prepare checks on an open, unstarted Managed task", code=409)
+            try:
+                setup = project_setup.prepare(root, proposed_checks=validation_checks)
+            except (OSError, ValueError) as exc:
+                raise store.StoreError(str(exc), code=409) from exc
+            if setup["state"] != "ready":
+                raise store.StoreError(setup["message"], code=409)
     ticket = board.read_ticket(task_id)
     view = store.definition_view(ticket)
     out = {"task_id": task_id, "proposal": None, "replayed": False, "grants_execution": False}
+    if validation_checks is not None:
+        out["validation"] = {"project_path": project_path, "commands": setup["checks"]}
     if view["complete"]:
         return {**out, "source": "saved", "actions": [_action("request_execution", task_id)],
                 "message": "The definition is saved. Review the execution approval as a separate step; nothing "
@@ -671,7 +696,7 @@ def readiness(board, config: dict, task_id: object, *, live=(), probe=None, adap
     setup_project = None
     if not settings.get("validation"):
         setup_project = settings_destination
-    setup_remedy = "Choose this repository’s validation command in Companion Settings and check readiness again"
+    setup_remedy = "Have the coding agent inspect the repository and use prepare_task_definition with project_path and validation_checks. Review the commands in the execution offer."
     config_remedy = setup_remedy if setup_project else "complete execution in harmony.json (docs/workflow.md, Start setup)"
     provider_problem = queue_error or task_queue.managed_provider_problem(queue)
     if provider_problem:

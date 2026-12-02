@@ -221,10 +221,7 @@
     <button type="button" class="ghost setup-dismiss" id="setup-dismiss" aria-label="Close Settings">×</button>
     <p class="setup-brand"><span aria-hidden="true">🤝</span> Harmony</p>
     <h2 id="setup-title">Settings</h2>
-    <section aria-labelledby="codex-tool-consent-title">
-      <h3 id="codex-tool-consent-title">Codex local tool consent</h3>
-      <div id="codex-tool-consent" aria-live="polite">Open Settings to inspect the local connection.</div>
-    </section>
+
     <section aria-labelledby="settings-projects-title" class="settings-projects">
       <h3 id="settings-projects-title" class="settings-section-title">Projects</h3>
       <p class="hint" id="setup-intro">Projects are organized automatically by repository.</p>
@@ -258,6 +255,10 @@
     <p class="setup-help"><a id="setup-help" href="/help/troubleshooting#guided-setup-and-local-diagnostics" target="_blank" rel="noopener">Need help? Troubleshooting</a></p>
     <details id="setup-troubleshooting">
       <summary>Diagnostics</summary>
+      <section aria-labelledby="codex-tool-consent-title">
+        <h3 id="codex-tool-consent-title">Codex local tool consent</h3>
+        <div id="codex-tool-consent" aria-live="polite">Checking the local connection…</div>
+      </section>
     <div id="setup-next" hidden>
       <div class="setup-command"><code>$harmony-setup</code> <button type="button" class="ghost small" id="setup-copy">Copy</button></div>
       <p class="hint">Run this inside Codex in your project. It checks sign-in and shows the models before asking to run them.</p>
@@ -277,7 +278,7 @@
 </dialog>
 
 <dialog id="product-tour" aria-labelledby="tour-title" aria-describedby="tour-copy">
-  <div class="tour-topline"><span class="tour-brand">Tour · Example data</span><div><span id="tour-count" class="hint">1 of 5</span><button type="button" id="tour-close" aria-label="Close tour" title="Close tour">×</button></div></div>
+  <div class="tour-topline"><span class="tour-brand">Tour · Example data</span><div><span id="tour-count" class="hint">1 of 5</span><button type="button" id="tour-close" aria-label="Skip tour" title="Skip tour">Skip tour</button></div></div>
   <h2 id="tour-title" tabindex="-1" aria-live="polite" aria-atomic="true">Better Together</h2>
   <p id="tour-copy"></p>
   <p id="tour-loading" class="hint" role="status" hidden>Loading…</p>
@@ -297,7 +298,8 @@
     <ol id="tour-progress" aria-label="Tour progress"><li></li><li></li><li></li><li></li><li></li></ol>
     <div><button type="button" id="tour-back" class="ghost">Back</button>
       <button type="button" id="tour-next" class="primary">Next</button>
-      <button type="button" id="tour-finish" class="primary" hidden>Finish</button></div>
+      <button type="button" id="tour-finish" class="primary" hidden>Go to Tasks</button>
+      <button type="button" id="tour-alternative" class="ghost" hidden></button></div>
   </div>
 </dialog>
 </div>

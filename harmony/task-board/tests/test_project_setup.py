@@ -323,28 +323,77 @@ class AutoSetup(RepositorySettings):
             self.assertEqual(run.call_count, 2)
 
     @skipUnless(ui.JSDOM, 'jsdom required')
-    def test_question_can_be_answered_in_the_project_row(self):
+    def test_unresolved_validation_needs_no_manual_settings_form(self):
         self.select_managed()
-        first = project_settings.view(self.httpd.board)
-        setup = project_settings.preference(self.httpd.board, self.other)['setup']
-        self.select_managed({'token': setup['token'], 'command': 'python3 -m pytest -q', 'directory': '.'})
-        saved = project_settings.view(self.httpd.board)
         responses = ui.payloads([], [ui.card(17, 'Next')])
         responses['/api/setup'] = {'body': ui.setup_body(dismissed=True)}
-        responses['/api/projects'] = {'body': first}
-        responses['/api/projects:POST'] = {'body': saved}
-        row = '.settings-project[data-project="' + str(self.other) + '"] '
+        responses['/api/projects'] = {'body': project_settings.view(self.httpd.board)}
         shots = ui.CompanionPage.page(self, '#kanban', responses, [
-            {'click': '#setup-open'}, {'type': row + 'input', 'text': 'python3 -m pytest -q'},
-            {'click': row + '.project-check-choice button'}, {'snapshot': 'saved'}])
-        requests = shots['saved']['requests']
-        self.assertEqual(len(requests), 1)
-        self.assertEqual(requests[0]['path'], '/api/projects')
-        self.assertEqual(requests[0]['body']['setup_answer']['command'], 'python3 -m pytest -q')
-        self.assertNotIn('Checks ·', shots['saved']['setup']['primary'])
+            {'click': '#setup-open'},
+            {'waitFor': "!!document.querySelector('.settings-project')"},
+            {'eval': "if (document.querySelector('.project-check-choice') || "
+                     "/Test command|Run from|Use these checks/.test(document.querySelector('#settings-projects').textContent)) "
+                     "throw Error('manual validation form visible')"},
+            {'snapshot': 'settings'}])
+        self.assertEqual(shots['settings']['requests'], [])
 
 
 class PreparedWorkflow(WorkerFixture):
+    def test_agent_prepared_checks_are_run_under_one_exact_approval(self):
+        self.exercise_agent_check(expected_sum=4)
+
+    def test_failing_agent_prepared_check_prevents_completion(self):
+        self.exercise_agent_check(expected_sum=5)
+
+    def exercise_agent_check(self, expected_sum):
+        (self.repo / '.git').mkdir(exist_ok=True)
+        checks = self.repo / 'spec'
+        checks.mkdir()
+        (checks / 'test_math.py').write_text('import unittest\nclass Math(unittest.TestCase):\n'
+                                            f' def test_sum(self): self.assertEqual(2+2,{expected_sum})\n')
+        self.httpd._execution_config = None
+        self.write(todo_ticket(title='Calculate a sum', granted=False,
+                               acceptance_criteria=['The sum is correct']))
+        revision = self.ticket(5)['board']['revision']
+        review = '/api/tasks/5/managed-review/'
+        terms = {'expected_revision': revision, 'intent': 'start'}
+        self.assertEqual(self.call('POST', review + 'preview', terms)[0], 409)
+        route = '/api/tasks/5/definition/prepare'
+        request = {'expected_revision': revision, 'project_path': str(self.repo),
+                   'validation_checks': [{'argv': ['python3', '-B', '-m', 'unittest', 'discover', '-s', 'spec'], 'cwd': '.'}]}
+        self.assertEqual(self.call('POST', route, {**request, 'validation_checks': []})[0], 409)
+        self.assertFalse((self.repo / 'harmony.json').exists())
+        status, prepared = self.call('POST', route, request)
+        self.assertEqual(status, 200, prepared)
+        self.assertFalse(prepared['grants_execution'])
+        status, shown = self.call('POST', review + 'preview', terms)
+        self.assertEqual(status, 200, shown)
+        self.assertEqual(shown['offer']['validation']['commands'], prepared['validation']['commands'])
+        self.assertEqual(prepared['validation']['commands'], ['python3 -B -m unittest discover -s spec'])
+        self.assertFalse(self.launches)
+        config = (self.repo / 'harmony.json').read_bytes()
+        self.call('POST', route, {**request, 'validation_checks': [{'argv': ['false'], 'cwd': '.'}]})
+        self.assertEqual((self.repo / 'harmony.json').read_bytes(), config)
+        for _ in range(2):
+            status, result = self.call('POST', review + 'approve', {**terms, 'review_token': shown['review_token']})
+            self.assertEqual(status, 200, result)
+        self.assertEqual(len(self.launches), 1)
+        invoke, calls = self.genuine()
+        with mock.patch.object(task_evidence, 'FINGERPRINT', return_value='tree'), \
+             mock.patch.object(task_evidence, 'RUNTIME', return_value='runtime'), \
+             mock.patch.object(task_evidence, 'MANIFEST', return_value=None):
+            state = self.work(invoke)
+        if expected_sum != 4:
+            self.assertNotEqual(state, 'awaiting_gate')
+            self.assertNotEqual(self.ticket(5)['status'], 'DONE')
+            self.assertTrue(any(r['state'] == 'failed' for r in self.ledger()['validation_evidence'].values()))
+            return
+        self.assertEqual(state, 'awaiting_gate', self.ledger()['active'])
+        self.assertEqual([s['role'] for s in calls], ['writer', 'reviewer'])
+        results = self.ledger()['validation_evidence']
+        self.assertTrue(results)
+        self.assertTrue(all(row['state'] == 'passed' and row['tests'] for row in results.values()))
+
     def test_automatically_prepared_settings_drive_the_actual_managed_harness(self):
         (self.repo / '.git').mkdir(exist_ok=True)
         (self.repo / 'tests').mkdir(exist_ok=True)

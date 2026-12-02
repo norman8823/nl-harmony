@@ -298,6 +298,7 @@ class CompanionPage(BoardFixture):
         responses = payloads([], [])
         responses["/api/tour"] = {"body": {"status": "not_started"}}
         responses["/api/tour:POST"] = {"body": {"status": "completed"}}
+        responses["/api/setup?check_auth=1"] = {"body": setup_body(auth={"codex": "authenticated"})}
         shots = self.page("#inspect/1", responses, [
             {"click": "#tour-open"}, {"snapshot": "first"},
             {"key": "ArrowRight"}, {"snapshot": "tasks"},
@@ -337,9 +338,9 @@ class CompanionPage(BoardFixture):
         for step in ("first", "tasks", "obs", "inspect"):
             self.assertNotIn("#66", shots[step]["tour"]["copy"])
         self.assertFalse(shots["finished"]["tour"]["open"])
-        self.assertEqual(shots["finished"]["focus"]["id"], "tour-open")
+        self.assertEqual(shots["finished"]["focus"]["id"], "tab-kanban")
         self.assertEqual(shots["replay"]["tour"]["title"], "Better Together")
-        self.assertEqual(shots["replay"]["hash"], "#inspect/1")
+        self.assertEqual(shots["replay"]["hash"], "#kanban")
         self.assertEqual(shots["finished"]["requests"], [{"path": "/api/tour", "method": "POST", "body": {"status": "completed"}}])
 
     def test_tour_example_is_identical_with_empty_or_populated_history(self):
@@ -514,7 +515,7 @@ class CompanionPage(BoardFixture):
         responses["/api/setup"] = {"body": setup_body(detail="/private/installation")}
         shots = self.page("#observability", responses, [
             {"snapshot": "ready"}, {"click": "#setup-copy"}, {"snapshot": "copied"},
-            {"open": "#setup-troubleshooting"}, {"snapshot": "details"}])
+            {"open": "#setup-troubleshooting"}, {"wait": 20}, {"snapshot": "details"}])
         ready = shots["ready"]["setup"]
         self.assertTrue(ready["open"])
         self.assertEqual(ready["title"], "Settings")
@@ -539,6 +540,8 @@ class CompanionPage(BoardFixture):
             self.assertIn(label, ready["diagnostics"])
         self.assertEqual(shots["copied"]["setup"]["clipboard"], "$harmony-setup")
         self.assertEqual(shots["copied"]["setup"]["copyLabel"], "Copied")
+        self.assertNotIn("/api/codex-tool-consent", shots["ready"]["fetches"])
+        self.assertEqual(shots["details"]["fetches"]["/api/codex-tool-consent"], 1)
         self.assertTrue(shots["details"]["setup"]["diagnosticsOpen"])
         self.assertEqual(shots["details"]["requests"], [])
 
