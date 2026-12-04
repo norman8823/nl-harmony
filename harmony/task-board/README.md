@@ -116,8 +116,14 @@ queue's `expected_revision`). The panel above the lanes lists queued To Do
 cards in order with ↑/↓ and *Remove*. Removing or reordering never cancels a
 ticket, and the queue is separate from To Do: placement never authorizes
 anything. Queueing an unapproved task files the usual execution approval
-request; the task waits until it is approved, with *Approve execution* (the same
-request, binding and route as Inspect) beside its reason in the queue. Each
+request; the task waits until it is approved. Its row offers *Review approval*,
+which opens the existing approval dialog with current scope, checks and budget.
+Missing, stale or Stop-revoked requests are prepared in place without changing
+queue order or granting execution. Only *Approve* in the dialog records the
+bound decision through the same route as Inspect; existing queue rules govern
+dispatch. *Awaiting approval* means a valid pending request exists. Otherwise
+the row shows that approval is required, or the preparation error and remedy.
+To Do's *Queue* and *Start* confirmation flows are unchanged. Each
 offer discloses the checks proportional to the change. A served UI change
 (styles, layout, spacing, widths, with no queue, authorization, recovery or
 backend wording) runs only the suites the profile marks `"ui": true`, and its

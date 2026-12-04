@@ -2137,9 +2137,9 @@ class QueuePage(QueueFixture):
             "task_id": 5, "expected_revision": 1, "stage_only": True})
         self.assertEqual(status, 200, result)
         awaiting = self.page("#kanban", self.real(), [
-            {"eval": "if (!document.querySelector('#exec-queue .approval-consequence')?.textContent.includes('Choose Start queue after all waiting tasks are approved.')) throw Error('Missing staged approval consequence');"},
+            {"eval": "if (document.querySelector('#exec-queue [data-decision=approve]')) throw Error('Approval requires review dialog');"},
             {"snapshot": "awaiting"}])["awaiting"]
-        self.assertIn("Approve for queue", awaiting["queue"]["shown"])
+        self.assertIn("Review approval", awaiting["queue"]["shown"])
         self.assertFalse(awaiting["queue"]["advance"])
         self.assertEqual(self.decide_approval(5, result["approval"]["approval_request"])[0], 200)
         revision = self.queue()["revision"]

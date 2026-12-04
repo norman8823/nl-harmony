@@ -2094,10 +2094,7 @@ def _task_result(board, doc: dict, entries: list[dict], task_id: int, fingerprin
     elif waiting:
         status = "waiting"
         if not waiting["eligible"]:
-            decision = (f"Approve its execution request beside it in the queue ({waiting['reason']})."
-                        if waiting.get("approval")
-                        else f"Its execution approval request is missing or stale: remove it and queue it again from To "
-                             f"Do to request a current one ({waiting['reason']}).")
+            decision = f"Select Review approval on its queue row to review current execution terms ({waiting['reason']})."
     elif (_continued(ticket, workflow) and metadata["stage"] == "Blocked"
           and metadata.get("next_action") not in (None, "", "unknown")):
         # A failed explicit continuation the queue never started: still this one task, with its real next action.
@@ -2262,15 +2259,24 @@ def _parked_view(board, config: dict, doc: dict, live, title) -> list[dict]:
     return shown
 
 
-def _pending_execution(board, task_id: int) -> dict | None:
+def _pending_execution(board, task_id: int, config=None) -> dict | None:
     """The waiting task's current execution request, exactly as its decision must bind it; None when there is
     none (a continuation offer is decided with its own account, not here). Reads only."""
     try:
+        if config is not None:
+            from . import task_projects, task_transition
+            board, config = task_projects.context(board, config, task_id)
         ticket = board.read_ticket(task_id)
+        if config is not None:
+            settings, problems = te.effective_settings(config, ticket)
+            if problems or (settings.get('scoped_execution') and not task_transition.scoped_allowed(board, task_id, settings)):
+                return None
+            digest = te.execution_digest(ticket, settings)
         revision = store._normalise_board(ticket.get("board"), ticket)["revision"]
         graph_raw = board.graph_raw(task_id)
         for request in reversed(board._requests(task_id, ticket)):
             if (request.get("action") == "task_execute" and request.get("state") == "pending"
+                    and (config is None or store._dict(request.get("execution_offer")).get("execution_sha") == digest)
                     and not store._dict(request.get("execution_offer")).get("continuation")
                     and store.binding_holds(request.get("binding"), ticket, revision, graph_raw,
                                             action="task_execute")):
@@ -2283,6 +2289,23 @@ def _pending_execution(board, task_id: int) -> dict | None:
     except store.StoreError:
         return None
     return None
+
+
+def review_approval(board, config, task_id, *, expected_revision, actor, now, live=(), probe=None):
+    """Prepare the waiting row's current offer without changing membership or granting execution."""
+    task_id = store.parse_task_id(task_id)
+    qstore = QueueStore(board.workflow)
+    with qstore.locked():
+        if not any(e['task_id'] == task_id for e in qstore.load()['entries']):
+            raise QueueError('This task is no longer waiting in the queue. Reload the board.', code=409)
+        result = te.request_execution(board, config, task_id, expected_revision=expected_revision,
+                                      actor=actor, now=now, live=live, probe=probe, preserve_start_offer=True)
+        if result['outcome'] != 'awaiting_approval':
+            raise QueueError(result['message'], code=409)
+        ticket = board.read_ticket(task_id)
+        return {'offer': result['settings'], 'approval_request': result['approval_request'],
+                'definition': {key: ticket.get(key) for key in store.INTAKE_DEFINITION_FIELDS},
+                'grants_execution': False}
 
 
 def _hold(gate: dict | None, waiting_id: int) -> dict | None:
@@ -2326,11 +2349,12 @@ def view(board, config: dict, live=()) -> dict:
             eligible, why = _authorized(board, config, entry["task_id"])
         except store.StoreError as exc:
             eligible, why = False, exc.message
+        approval = None if eligible else _pending_execution(board, entry['task_id'], config)
         entries.append({"task_id": entry["task_id"], "title": title(entry["task_id"]), "position": position,
                         "project_hold": _project_hold(board, entry["task_id"], serial_run=bool(doc.get("serial_run"))),
                         "queued_at": entry.get("queued_at"), "eligible": eligible,
-                        "eligibility": "approved" if eligible else "awaiting approval", "reason": why,
-                        "approval": None if eligible else _pending_execution(board, entry["task_id"])})
+                        "eligibility": "approved" if eligible else "awaiting approval" if approval else "approval required", "reason": why,
+                        "approval": approval})
     current, hold = None, None
     state, message = "idle", None
     if doc.get("current"):

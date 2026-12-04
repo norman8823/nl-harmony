@@ -677,7 +677,9 @@ class Results(Simulated):
         self.write(todo_ticket(8, granted=False))
         self.add(8)
         self.assertEqual(self.result(8)["status"], "waiting")
-        self.assertIn("Approve its execution request", self.result(8)["decision"])
+        self.assertIn("Select Review approval on its queue row", self.result(8)["decision"])
+        self.assertFalse(next(row for row in self.queue()["entries"] if row["task_id"] == 8)["eligible"])
+        self.assertEqual(self.launched(8), [])
         self.act("remove", task_id=8)
         self.assertNotIn(8, [t["task_id"] for t in self.queue()["results"]["tasks"]])
 

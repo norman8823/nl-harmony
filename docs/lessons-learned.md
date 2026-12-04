@@ -304,6 +304,36 @@ tickets. Live Companion reproduced the original mismatch and showed the correct
 projection after the update, with the three approvals and #223's deferred
 decision preserved. See `.workflow/evidence/task-225/result.md`.
 
+
+Recurrence, Harmony #239 / reported EXAMPLE #238, 2026-12-03.
+- What happened: The reported Stop revoked #238's earlier approval while its
+  queue row still said Awaiting approval. Inspection confirmed that every
+  ineligible row received that label, but its decision controls required an
+  existing request. The disposable HTTP/Chrome replay queues an approved task,
+  pauses its repository again, then reviews and approves a fresh request in the
+  same row. By live verification, #238 had already left the queue and reached a
+  separate stopped validation decision; that workflow was not replayed live.
+- Layer(s): primary orchestrator (queue projection/action); contributing
+  authorization (Stop invalidates scoped consent as designed), evaluation.
+- Failed invariant: Awaiting approval implies a currently bound pending request;
+  missing or revoked authority retains an in-place request-only recovery action.
+- Detection gap: Earlier placement tests began with requests already present and
+  asserted inline decisions. They did not compose Stop with retained membership.
+  In this repair, the API error check passed but the added Chrome blocker test
+  failed: unchanged-board polling skipped rendering the new local row error.
+  Explicit queue rendering after preparation now covers that boundary.
+- Prevention principle: Derive pending status from current binding, execution
+  settings and Stop snapshot; let the row prepare an offer through the existing
+  request path without removing/readding the task or granting execution.
+- Correction and verification: Review approval opens the existing dialog;
+  confirmation uses the existing bound decision route. Preparation failures show
+  their remedy on the row. Queue identity/order and pause survive preparation,
+  cancellation and confirmation. To Do flows remain unchanged. Tests/evidence:
+  `.workflow/evidence/task-239/result.md` and `test_queue_review_approval.py`.
+- Limits / unresolved questions: Providers are simulated; real #238's later
+  validation recovery is outside this repair. No release or acceptance granted.
+
+
 ## Interactive observations are not managed-worker outcomes
 
 **Incident and cause:** A direct-Claude hook created generic session-named cards.
@@ -875,7 +905,15 @@ Status: confirmed.
   `harmony/task-board/store.py` and `harmony/direct-workflow/task_checkpoint.py`.
 - Limits / unresolved questions: The tool schema was unchanged. No additional
   checkpoint field types were exercised by these failures.
-- Related lessons / recurrence history: No matching prior lesson found.
+- Related lessons / recurrence history: #240, 2026-12-04 repeated the string
+  `plan` rejection; a forced read confirmed revision 1 and a list payload saved
+  revision 2. The prior guidance was not consulted before the write, and the
+  generic tool schema still did not expose the field type. No schema change was
+  made. At wrap the server also refused dropping an existing evidence pointer
+  and a completion summary over 500 characters. Preserve prior evidence refs
+  when replacing the list and keep completion summaries within that limit.
+  Refused writes were refreshed before retry. Evidence:
+  `.workflow/checkpoints/240.json`.
 
 ### LL-0021 — Recheck external blockers when resuming Track Only work
 Task/date: Harmony #226–228, 2026-11-25.
@@ -901,3 +939,136 @@ Status: confirmed
   the card. Unattended milestone tracking was neither implemented nor tested.
 - Related lessons / recurrence history: LL-0011 covers queue handoff after
   completion. This incident involved separate cards awaiting external evidence.
+
+
+### LL-0022 — Generated validation output must not invalidate checkout evidence
+Task/date: Harmony #240, 2026-12-04.
+Layer(s): primary evaluation; contributing orchestrator.
+Status: confirmed.
+- What happened: In a fresh Git repository without log ignore rules, `collect`
+  fingerprinted the checkout, created and wrote a real passing check's log, then
+  rejected its evidence because Git included that new untracked log. The same
+  regression passes after excluding only untracked logs matching Harmony's
+  generated validation/live log path and filename. See
+  `.workflow/evidence/task-240/{before,after,targeted}.log`.
+- Failed invariant: Writing Harmony's own validation output must not change the
+  identity of the project inputs being validated.
+- Detection gap: Existing runtime-evidence fixtures mocked the fingerprint and
+  runner; real fingerprint tests did not run collection and log creation together.
+- Prevention principle: Keep generated output distinct from validation inputs at
+  the fingerprint boundary. Exercise real Git, collection and log output without
+  relying on repository ignore configuration; do not exclude all workflow files.
+- Correction and verification: `test_validation_logs.py` checks acceptance and
+  reuse with retained logs, rejection of source/test/untracked/managed-script and
+  ordinary-log mutations, and coverage of tracked generated-looking logs.
+- Limits / unresolved questions: The reporter's exact Git settings remain unknown.
+  The exclusion recognizes current generated filenames; new naming conventions
+  require corresponding coverage. Continue recovery is separate (LL-0023).
+- Related lessons / recurrence history: LL-0003 covers realistic Git prerequisites;
+  its outside-worktree logs did not exercise this output/input collision.
+
+### LL-0023 — Verify stopped-task recovery separately from validation repair
+Task/date: Harmony #240, 2026-12-04.
+Layer(s): primary orchestrator; contributing evaluation.
+Status: confirmed; diagnosed and corrected in #241 (2026-12-04).
+- What happened: The existing workflow harness with real Git/checks and stub
+  providers completed implementation, then stopped before review on the old log
+  fingerprint rejection. With the fingerprint fixed, shared Continue returned
+  `held`, `dispatch: false`, and “resolve the recorded blocker before Continue.”
+  Neither a second implementer nor the configured stub reviewer ran. A direct
+  real collection on that stopped checkout passed under the fix. Evidence:
+  `.workflow/evidence/task-240/continue_probe.py` and `continue.log`.
+- Failed invariant: Repairing validation should permit an authorized stopped task
+  to reach its unfinished review without repeating completed implementation.
+- Detection gap: Passing collection alone says nothing about stopped-claim
+  admission. Prior recovery tests covered other explicit recovery states.
+- Prevention principle: Pair validation repair with a stopped-workflow Continue
+  probe through dispatch and reviewer invocation. Diagnose the retained hold in
+  the existing recovery mechanism as separate work; do not weaken evidence guards.
+- Correction and verification: Initially no recovery correction was implemented; #240 was scoped
+  to validation. #241 diagnosed the hold: shared Continue requests explicit resume
+  without `verify_environment`, so `_resume_environment` refuses a missing
+  resolution before running validation. The existing environment investigation
+  action supplies that verification intent and reaches the stub reviewer once,
+  preserving the approval, original escalation and 2/2 retry counters. Repeated
+  Continue at dispatch_pending dispatches nothing. Evidence:
+  `.workflow/evidence/task-241/diagnosis.md` and `diagnosis.log`. The user stopped
+  this follow-up at diagnosis; no recovery branch was added then. On subsequent
+  explicit authorization, #241 routed only explicit managed missing-evidence
+  Continue through the existing guarded verification. Normal-entry regressions
+  verify one reviewer/no repeated writer, fresh pass, failure/mutation refusal,
+  unchanged retry counters/history, duplicate dispatch refusal and preserved
+  automatic/scope holds. See `test_validation_continue.py` and
+  `.workflow/evidence/task-241/continue-tests.log`.
+- Limits / unresolved questions: Local stub-provider evidence only. The #240
+  cause was originally unresolved; #241 establishes the routing distinction.
+  Existing explicit rechecks do not spend/reset exhausted automatic retry
+  counters. The now-implemented explicit recheck does not authorize further
+  automatic retries or resolve other blocker categories. No paid providers used.
+- Upgrade verification (#242, 2026-12-04): released rc2 reproduced the stop; installed rc3 preserved approval/history and reached review FAIL → correction → review PASS after one Continue, then UI acceptance to DONE. Evidence: `.workflow/evidence/task-242/result.md`. The first accepted report retained old stop text in Current concerns; its then-unconfirmed cause was subsequently diagnosed and corrected in LL-0026. Installed-package testing extends the earlier in-checkout probe; stub providers remain the limit.
+- Related lessons / recurrence history: LL-0019 covers other stopped-workflow
+  recovery paths; LL-0022 records this probe's validation trigger.
+
+
+### LL-0024 — Clear request state before rendering replacement controls
+Task/date: Harmony #241, 2026-12-04.
+Layer(s): primary orchestrator (Companion presentation); contributing evaluation.
+Status: confirmed.
+- What happened: After Continue returned held, Inspect re-rendered while the task
+  remained in `environmentChecks`. The new button inherited “Investigating…”.
+  Finally reset the detached old button. Clearing the set before rendering fixed
+  that, but the browser then exposed the held reason in a hidden Tasks panel.
+  Moving existing feedback into Inspect made the reason available; a viewport
+  assertion further caught it outside the retained scroll position.
+- Failed invariant: When a request finishes, the visible replacement controls
+  reflect completion and the operator can see the result or next action.
+- Detection gap: Earlier UI coverage verified the request payload, not the
+  resulting button state and visible feedback after an actual server response.
+- Prevention principle: Update request state before rendering; put existing
+  feedback in the active view and verify viewport visibility after scrolling.
+  Resetting only the original event target is insufficient across a redraw.
+- Correction and verification: `continueEnvironment` clears busy state before
+  refresh; `say` reuses feedback in the visible panel and scrolls Inspect feedback
+  into view. Real Chrome with disposable workflow checks covers held then passing
+  Continue, plus one stub reviewer. Evidence: `.workflow/evidence/task-241/`
+  `ui-before.log`, `continue-tests.log` and `ui-regressions.log`.
+- Limits / unresolved questions: No unrelated async controls audited; real paid
+  provider or remote runtime behavior was not tested.
+- Related lessons / recurrence history: LL-0023 covers the distinct backend hold.
+
+### LL-0025 — A passing upgrade smoke does not qualify the release candidate
+Task/date: Harmony #242, 2026-12-04.
+Layer(s): primary evaluation; contributing context.
+Status: confirmed.
+- What happened: Installed rc2→rc3 smoke reached UI-accepted DONE, but the release cutter stopped after 1748 board tests on an unattended-queue assertion expecting old approval wording. Actual text requested Review approval on the queue row. See `.workflow/evidence/task-242/result.md` and `release-verification/board-tests.txt`.
+- Failed invariant: A release-qualified candidate must pass the complete required release gate, independently of its targeted smoke result.
+- Detection gap: Prior targeted validation/recovery and packaging checks did not include this queue assertion. Why the earlier queue change missed it is unknown.
+- Prevention principle: Keep release qualification separate from targeted success; preserve fail-fast results and report remaining checks as unverified. Review the stale expectation against intended behavior before changing it.
+- Correction and verification: Initial candidate retained as unqualified. On explicit follow-up in #242, the assertion now expects Review approval and also checks queue ineligibility/no dispatch; existing approval-review tests exercise consent before eligibility. Full release rerun evidence is retained under task-242. No approval guard changed.
+- Later verification (#242, 2026-12-04): corrected queue assertion and final portable rerun passed2697 tests with6 allowed live exclusions; exact-wheel upgrade reached accepted DONE. An intervening process-browser checkpoint timeout reproduced once, then passed twice unchanged and in the full rerun. Cause unresolved; retain failures, do not silently reclassify them. An isolated system-interpreter attempt failed stub imports and was corrected to use installed-candidate Python. Evidence: `.workflow/evidence/task-242/final-result.md` and `process-*.log`.
+- Limits / unresolved questions: Six live-publication checks remain unverified; no public release or real-provider claim. Intermittent process-test timing needs separate diagnosis if it recurs.
+- Related lessons / recurrence history: LL-0023 covers the distinct successful stopped-task recovery proof.
+
+### LL-0026 — Terminal task presentation must precede retained stop metadata
+Task/date: Harmony #242, 2026-12-04.
+Layer(s): primary orchestrator presentation; contributing evaluation.
+Status: confirmed.
+- What happened: Installed upgrade recovery reached UI-accepted DONE, but Current concerns repeated the old validation stop. `blocker_row` returned a retained board gate before checking terminal status. Evidence: `.workflow/evidence/task-242/upgrade/accepted.log`.
+- Failed invariant: A resolved stop remains history and must not be presented as a current blocker on a completed task.
+- Detection gap: Recovery tests ended at awaiting_gate; initial upgrade acceptance exposed terminal rendering.
+- Prevention principle: Interpret terminal state before projecting retained gate metadata; do not erase history to fix presentation.
+- Correction and verification: Terminal check moved before gate projection; regression checks stopped visibility, completed suppression, and unchanged persisted ticket/ledger. Exact-wheel upgrade verification is recorded under task-242.
+- Limits / unresolved questions: No workflow-state or approval mutation; retained ledger snapshot is not rewritten.
+- Related lessons / recurrence history: LL-0023 covers recovery; LL-0024 covers request UI lifecycle.
+
+### LL-0027 — Live release checks need complete evidence and rendered-state assertions
+Task/date: Harmony #242, 2026-12-04.
+Layer(s): primary evaluation; contributing context.
+Status: confirmed.
+- What happened: B4 on an isolated final-wheel Companion initially hit onboarding dialogs and an archived preparation target. Dense checks then counted collapsed evidence paths via textContent and omitted referenced graph-review JSON from copied fixtures. Task80 had also reached accepted DONE since its historical-review wording was hard-coded. Evidence: `.workflow/evidence/task-242/b4-checks.log`, `b4-dense-diagnose.log`, `b4-live80.log`.
+- Failed invariant: A live check must exercise the final runtime with complete retained evidence and assert visible behavior appropriate to the recorded lifecycle.
+- Detection gap: Portable runs intentionally skip these six live checks; fixture assumptions had aged outside that coverage.
+- Prevention principle: Prepare isolated onboarding/data prerequisites, copy graph-referenced evidence, use rendered text for visible-opening limits, and preserve truthful review scope across evolving retained records.
+- Correction and verification: Test-only corrections preserve word limits, raw-history exclusion, review PASS/scope limits and state-preservation checks. Runtime/wheel payload unchanged. All attempts and final B4 results retained separately.
+- Limits / unresolved questions: Missing historical links remain unavailable; no evidence is fabricated. Real-provider journeys are separate from these browser/activated stub-accounting checks.
+- Related lessons / recurrence history: LL-0025 separates portable qualification from live acceptance; LL-0023 requires end-to-end recovery proof.

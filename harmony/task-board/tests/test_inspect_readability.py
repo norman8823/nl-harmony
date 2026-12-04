@@ -218,6 +218,13 @@ class DenseInspectBrowser(LifecycleFixture):
                             if stream.parent.resolve() == (source / '.direct-runs').resolve():
                                 record['stream_path'] = str(self.runs / stream.name)
                                 target.write_text(json.dumps(record))
+        # Graph review references are evidence too; retain their provenance in the copied fixture.
+        for task in ('80', '104'):
+            evidence = source / '.workflow/evidence' / ('task-' + task)
+            if evidence.is_dir():
+                shutil.copytree(evidence, self.workflow / 'evidence' / evidence.name, dirs_exist_ok=True,
+                                ignore=shutil.ignore_patterns('browser-copies', 'live'),
+                                ignore_dangling_symlinks=True)
         for path, body in (('/api/tour', {'status': 'skipped'}), ('/api/setup', {'dismissed': True})):
             self.assertEqual(self.call('POST', path, body)[0], 200)
 
@@ -227,7 +234,7 @@ class DenseInspectBrowser(LifecycleFixture):
         for name, width in (('desktop', 1280), ('narrow', 390)):
             steps += [{'viewport': {'width': width, 'height': 900 if width == 1280 else 844}}, {'goto': '#inspect/104'},
                 {'waitFor': "document.querySelectorAll('#inspect .workflow-cycle').length >= 18", 'timeout': 30000},
-                {'eval': "const opening=document.querySelector('.report-summary').textContent+' '+document.querySelector('.report-objective').textContent; if(opening.trim().split(/\\s+/).length>150) throw Error('opening over150words'); if(/python3|Command failed|\\.workflow\\//.test(opening)) throw Error('raw history in opening'); if(document.querySelectorAll('.report-concerns > ul > li').length>3) throw Error('too many concerns');"},
+                {'eval': "const opening=document.querySelector('.report-summary').innerText+' '+document.querySelector('.report-objective').innerText; if(opening.trim().split(/\\s+/).length>150) throw Error('opening over150words'); if(/python3|Command failed|\\.workflow\\//.test(opening)) throw Error('raw history in opening'); if(document.querySelectorAll('.report-concerns > ul > li').length>3) throw Error('too many concerns');"},
                 {'screenshot': str(self.evidence / (name + '-first.png'))},
                 {'click': '.download-logs'},
                 {'waitFor': "document.querySelector('.download-feedback').textContent.startsWith('Logs download ready')", 'timeout': 60000},
@@ -387,14 +394,14 @@ class LiveInspectReadability(unittest.TestCase):
         for width,name in ((1280,'desktop'),(390,'narrow')):
             steps += [{'viewport':{'width':width,'height':900 if width==1280 else 844}},{'goto':'#inspect/104'},
                 {'waitFor':"document.querySelectorAll('.workflow-cycle').length>=18",'timeout':30000},
-                {'eval':"(()=>{const opening=document.querySelector('.report-summary').textContent+' '+document.querySelector('.report-objective').textContent;if(opening.trim().split(/\\s+/).length>150)throw Error('opening too long');if(document.documentElement.scrollWidth>innerWidth)throw Error('overflow');})()"},
+                {'eval':"(()=>{const opening=document.querySelector('.report-summary').innerText+' '+document.querySelector('.report-objective').innerText;if(opening.trim().split(/\\s+/).length>150)throw Error('opening too long');if(document.documentElement.scrollWidth>innerWidth)throw Error('overflow');})()"},
                 {'screenshot':str(evidence/(name+'-104-first.png'))},
                 {'eval':"window.scrollTo(0,document.body.scrollHeight)"},
                 {'waitFor':"(()=>{const r=document.getElementById('inspect-back').getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight})()"},
                 {'screenshot':str(evidence/(name+'-104-bottom-back.png'))},
                 {'click':'#inspect-back'},{'waitFor':"document.body.dataset.view==='kanban'"}]
         steps += [{'goto':'#inspect/80'},{'waitFor':"document.querySelector('.report-summary')&&document.getElementById('inspect-body').dataset.execution==='loaded'",'timeout':30000},
-            {'eval':"if(!document.querySelector('.report-summary').textContent.includes('PASS for an earlier definition')) throw Error('80 historical passing review not recognized truthfully');"},
+            {'eval':"const review=document.querySelector('.report-summary').innerText;if(!review.includes('PASS for an earlier definition')&&!review.includes('Recorded independent review: PASS. See cycle evidence for its scope and verification limits.')) throw Error('80 recorded passing review or scope limits missing');"},
             {'screenshot':str(evidence/'narrow-80-review.png')},
             {'click':'.download-logs'},{'waitFor':"document.querySelector('.download-feedback').textContent.startsWith('Logs download ready')",'timeout':60000}]
         result=run_browser(self,origin=origin,readOnly=True,downloadDir=str(evidence/'downloads'),steps=steps,timeout=240)

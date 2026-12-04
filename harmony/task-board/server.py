@@ -1899,7 +1899,11 @@ class Handler(BaseHTTPRequestHandler):
                           proposal_id=payload.get("proposal_id"), execution_settings=payload.get('execution_settings'),
                           live=self._live(), probe=self._probe())
             config = self.server.execution_config()
-            if action == "preview":
+            if action == "preview" and common['intent'] == 'queue_review':
+                result = task_queue.review_approval(self.board, config, task_id,
+                    expected_revision=common['expected_revision'], actor=self.server.actor, now=now_iso(),
+                    live=common['live'], probe=common['probe'])
+            elif action == "preview":
                 result = kanban_intake.preview(self.board, config, task_id, **common)
             else:
                 held = task_branches.start_problem(self.board, config, task_id, common['live'])

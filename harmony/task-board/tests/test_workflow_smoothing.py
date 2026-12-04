@@ -339,30 +339,28 @@ class FinalReviewBinding(Smoothing):
 
 
 class QueueDecisionsInPlace(SmoothingPage):
-    def test_a_queued_task_awaiting_approval_is_approved_beside_its_reason(self):
+    def review_response(self, task_id=5):
+        status, shown = self.call('POST', f'/api/tasks/{task_id}/managed-review/preview', {
+            'expected_revision': self.ticket(task_id)['board']['revision'], 'intent': 'queue_review'})
+        self.assertEqual(status, 200, shown)
+        responses = self.real()
+        responses[f'/api/tasks/{task_id}/managed-review/preview'] = {'body': shown}
+        return shown, responses
+
+    def test_a_queued_task_reviews_then_confirms_beside_its_reason(self):
         self.write(todo_ticket(5, granted=False))
-        request = self.add(5)[1]["approval"]["approval_request"]
-        queue = self.page("#kanban", self.real(), [{"snapshot": "s"}])["s"]["queue"]
-        self.assertEqual([i["id"] for i in queue["items"]], ["5"])
-        self.assertIn("awaiting approval", queue["text"])
-        self.assertIsNone(self.ledger(5)["active"])  # rendering it starts nothing
-        self.assertNotIn("Inspect", self.result(5)["decision"] or "")
-        self.assertIn("Approve execution", queue["text"], "the queue offers no execution approval")
-        self.assertIn("Request changes", queue["shown"])
-        self.assertIn("Defer", queue["shown"])  # all current bound decisions stay available
-        shots = self.page("#kanban", self.real(), [
-            {"click": '#exec-queue-list [data-id="5"] button[data-decision="approve"]'}, {"snapshot": "after"}])
-        posted = [r for r in shots["after"]["requests"] if r["path"] == "/api/tasks/5/approval/decide"]
-        self.assertEqual([(p["body"]["request_id"], p["body"]["binding"]) for p in posted],
-                         [(request["id"], request["binding_token"])])
+        request = self.add(5)[1]['approval']['approval_request']
+        shown, responses = self.review_response()
+        shots = self.page('#kanban', responses, [
+            {'eval': "if(document.querySelector('#exec-queue [data-decision=approve]'))throw Error('inline approval')"},
+            {'click': '#exec-queue-list [data-id="5"] .queue-review'},
+            {'click': 'dialog[open] .primary'}, {'snapshot': 'after'}])
+        posted = [r for r in shots['after']['requests'] if r['path'] == '/api/tasks/5/approval/decide']
+        self.assertEqual([(p['body']['request_id'], p['body']['binding']) for p in posted],
+                         [(request['id'], request['binding_token'])])
+        self.assertIsNone(self.ledger(5)['active'])
 
-    def delivery_shown(self, hash_: str) -> str:
-        shot = self.page(hash_, self.real(), [
-            {"eval": "document.querySelectorAll('#exec-queue-list details, #inspect-body details').forEach(d => d.open = true)"},
-            {"snapshot": "s"}])["s"]
-        return shot["queue"]["shown"] if hash_ == "#kanban" else shot["visibleReport"]
-
-    def test_the_bound_local_delivery_terms_are_shown_before_execution_approval(self):
+    def test_inspect_retains_bound_historical_delivery_terms(self):
         self.configure({"execution": {"version": 1, "correction_ceiling": self.ceiling, "unattended": self.limits,
                                       "validation": BROWSER_PROFILE, "delivery": {**DELIVERY, "activate": ACTIVATE}}})
         self.write(todo_ticket(5, granted=False, **UI_CHANGE))
@@ -375,15 +373,8 @@ class QueueDecisionsInPlace(SmoothingPage):
                                       "unattended": {"validation_retries": 0, "recovery_retries": 0},
                                       "validation": BROWSER_PROFILE,
                                       "delivery": {"url": "http://127.0.0.1:9999", "activate": ["sh", "other"]}}})
-        # Current queue approvals share the full approval renderer with Inspect.
-        # Inspect every bound term and ensure the changed live configuration leaks none.
-        queue = self.page("#kanban", self.real(), [{"snapshot": "s"}])["s"]["queue"]
-        self.assertIn("Local delivery", queue["shown"])
-        self.assertIn(argv_shown(ACTIVATE), queue["text"])
-        for unbound in ("9999", argv_shown(["sh", "other"]), "at most 1 attempt"):
-            self.assertNotIn(unbound, queue["text"])
-        for hash_ in ("#kanban", "#inspect/5"):
-            shown = self.delivery_shown(hash_)
+        for hash_ in ("#inspect/5",):
+            shown = self.page(hash_, self.real(), [{"eval": "document.querySelectorAll('#inspect-body details').forEach(d => d.open = true)"}, {"snapshot": "s"}])["s"]["visibleReport"]
             self.assertIn("target http://127.0.0.1:8765#kanban", shown, hash_)
             self.assertIn(argv_shown(ACTIVATE), shown)
             self.assertIn(f"at most {attempts} attempts", shown, hash_)
@@ -391,68 +382,54 @@ class QueueDecisionsInPlace(SmoothingPage):
                 self.assertNotIn(unbound, shown, hash_)
         self.assertIsNone(self.ledger(5)["active"])  # showing the terms starts nothing
         # One decision, bound exactly as offered: no second approval or confirmation step.
-        for hash_, selector in (("#kanban", '#exec-queue-list [data-id="5"] button[data-decision="approve"]'),
-                                ("#inspect/5", f'#inspect-body [data-request="{request["id"]}"] '
-                                               'button[data-decision="approve"]')):
+        for hash_, selector in (("#inspect/5", f'#inspect-body [data-request="{request["id"]}"] '
+                                               'button[data-decision="approve"]'),):
             shots = self.page(hash_, self.real(), [{"click": selector}, {"snapshot": "after"}])
             posted = [r for r in shots["after"]["requests"] if r["path"] == "/api/tasks/5/approval/decide"]
             self.assertEqual([(p["body"]["request_id"], p["body"]["binding"]) for p in posted],
                              [(request["id"], request["binding_token"])], hash_)
 
-    def test_each_bound_activation_argv_is_shown_exactly_with_its_argument_boundaries(self):
-        argvs = {5: ["tool", "a b"], 6: ["tool", "a", "b"],
-                 7: [sys.executable, "-B", "-c", 'import sys\nprint("served  ok", sys.argv[1:])', "it's", " -x "]}
-        requests = {}
-        for task_id, argv in argvs.items():  # each offer binds the configuration live when it was made
-            self.configure({"execution": {"version": 1, "correction_ceiling": self.ceiling, "unattended": self.limits,
-                                          "validation": BROWSER_PROFILE, "delivery": {**DELIVERY, "activate": argv}}})
-            self.write(todo_ticket(task_id, granted=False, **UI_CHANGE))
-            requests[task_id] = self.add(task_id)[1]["approval"]["approval_request"]
-            self.assertEqual(requests[task_id]["execution_offer"]["delivery"]["activate"], argv)
-        self.configure({"execution": {"version": 1, "correction_ceiling": self.ceiling, "unattended": self.limits,
-                                      "validation": BROWSER_PROFILE,
-                                      "delivery": {**DELIVERY, "activate": ["sh", "unbound"]}}})
-        self.assertNotEqual(argv_shown(argvs[5]), argv_shown(argvs[6]))  # the joined forms were identical
-        queue = self.page("#kanban", self.real(), [{"snapshot": "s"}])["s"]
-        self.assertEqual(queue["deliveryActivate"]["queue"], [argv_shown(argv) for argv in argvs.values()])
-        self.assertNotIn("unbound", queue["queue"]["text"])
-        for task_id, argv in argvs.items():
-            shot = self.page(f"#inspect/{task_id}", self.real(), [{"snapshot": "s"}])["s"]
-            self.assertEqual(shot["deliveryActivate"]["inspect"], [argv_shown(argv)], task_id)
-            self.assertEqual(json.loads(shot["deliveryActivate"]["inspect"][0]), argv, task_id)  # newline, quotes, spaces
-        self.assertIsNone(self.ledger(7)["active"])  # showing the terms starts nothing
-        # Still one decision in place, bound exactly as offered.
-        for hash_, selector in (("#kanban", '#exec-queue-list [data-id="7"] button[data-decision="approve"]'),
-                                ("#inspect/7", f'#inspect-body [data-request="{requests[7]["id"]}"] '
-                                               'button[data-decision="approve"]')):
-            shots = self.page(hash_, self.real(), [{"click": selector}, {"snapshot": "after"}])
-            posted = [r for r in shots["after"]["requests"] if r["path"] == "/api/tasks/7/approval/decide"]
-            self.assertEqual([(p["body"]["request_id"], p["body"]["binding"]) for p in posted],
-                             [(requests[7]["id"], requests[7]["binding_token"])], hash_)
-
-    def test_a_delivery_without_activation_or_retries_says_so_and_no_delivery_shows_none(self):
-        self.configure({"execution": {"version": 1, "correction_ceiling": self.ceiling,
-                                      "validation": BROWSER_PROFILE, "delivery": DELIVERY}})
+    def test_stale_delivery_offer_is_refreshed_before_queue_confirmation(self):
+        self.configure({'execution': {'version': 1, 'correction_ceiling': self.ceiling, 'unattended': self.limits,
+                                      'validation': BROWSER_PROFILE, 'delivery': {**DELIVERY, 'activate': ACTIVATE}}})
         self.write(todo_ticket(5, granted=False, **UI_CHANGE))
-        self.add(5)
-        self.configure({"execution": {"version": 1, "correction_ceiling": self.ceiling, "unattended": self.limits,
-                                      "validation": BROWSER_PROFILE}})
-        self.write(todo_ticket(6, granted=False, **QUEUE_CHANGE))
-        self.assertNotIn("delivery", self.add(6)[1]["approval"]["approval_request"]["execution_offer"])
-        for hash_ in ("#kanban", "#inspect/5"):
-            shown = self.delivery_shown(hash_)
-            self.assertIn("no activation command", shown, hash_)
-            self.assertIn("at most 1 attempt.", shown, hash_)
-        none = self.page("#inspect/5", self.real(), [{"snapshot": "s"}])["s"]["deliveryActivate"]["inspect"]
-        self.assertEqual(len(none), 1)
-        self.assertTrue(none[0].startswith("none (no activation command"), none)
-        # An offer without local delivery (older offers included) discloses none and still decides in place.
-        self.assertNotIn("Local delivery", self.delivery_shown("#inspect/6"))
-        queue = self.page("#kanban", self.real(), [{"snapshot": "s"}])["s"]["queue"]
-        self.assertEqual(queue["text"].count("Local delivery"), 1)  # task 5's only, under Exact delivery terms
-        self.assertEqual(queue["shown"].count("Local delivery"), 1)
-        self.assertNotIn("Approving also covers local delivery", queue["text"])
-        self.page("#kanban", self.real(), [{"eval": "if(document.querySelectorAll('#exec-queue-list button[data-decision=approve]').length!==2) throw Error('one bound approval control per task required')"}])
+        old = self.add(5)[1]['approval']['approval_request']
+        self.configure({'execution': {'version': 1, 'correction_ceiling': self.ceiling,
+                                      'unattended': {'validation_retries': 0, 'recovery_retries': 0},
+                                      'validation': BROWSER_PROFILE,
+                                      'delivery': {'url': 'http://127.0.0.1:9999', 'activate': ['sh', 'other']}}})
+        shown, responses = self.review_response()
+        self.assertNotEqual(shown['approval_request']['id'], old['id'])
+        self.page('#kanban', responses, [
+            {'click': '#exec-queue .queue-review'},
+            {'eval': """const text=document.querySelector('dialog[open]').textContent;
+                if(!text.includes('9999')||!text.includes('other')||!text.includes('at most 1 attempt'))throw Error('stale delivery');"""}])
+        self.assertIsNone(self.ledger(5)['active'])
+
+    def test_each_bound_activation_argv_is_shown_exactly_with_its_argument_boundaries(self):
+        argvs = {5: ['tool', 'a b'], 6: ['tool', 'a', 'b'],
+                 7: [sys.executable, '-B', '-c', 'import sys\nprint("served  ok", sys.argv[1:])', "it's", ' -x ']}
+        for task_id, argv in argvs.items():
+            self.configure({'execution': {'version': 1, 'correction_ceiling': self.ceiling, 'unattended': self.limits,
+                'validation': BROWSER_PROFILE, 'delivery': {**DELIVERY, 'activate': argv}}})
+            self.write(todo_ticket(task_id, granted=False, **UI_CHANGE))
+            self.add(task_id)
+            shown, responses = self.review_response(task_id)
+            self.page('#kanban', responses, [
+                {'click': f'#exec-queue [data-id="{task_id}"] .queue-review'},
+                {'eval': "if(!document.querySelector('dialog[open]').textContent.includes(" + json.dumps(argv_shown(argv)) + "))throw Error('argument boundaries lost')"}])
+
+    def test_delivery_without_activation_or_retries_and_no_delivery(self):
+        for task_id, change, delivery in ((5, UI_CHANGE, {'delivery': DELIVERY}), (6, QUEUE_CHANGE, {})):
+            self.configure({'execution': {'version': 1, 'correction_ceiling': self.ceiling,
+                'validation': BROWSER_PROFILE, **delivery}})
+            self.write(todo_ticket(task_id, granted=False, **change))
+            self.add(task_id)
+            shown, responses = self.review_response(task_id)
+            check = "!text.includes('no activation command')||!text.includes('at most 1 attempt')" if delivery else "text.includes('Local delivery')"
+            self.page('#kanban', responses, [
+                {'click': f'#exec-queue [data-id="{task_id}"] .queue-review'},
+                {'eval': "const text=document.querySelector('dialog[open]').textContent;if(" + check + ")throw Error('delivery disclosure')"}])
 
     def test_a_recovery_limit_stop_offers_its_next_step_beside_its_reason(self):
         self.queued(5, 6, acceptance_criteria=LIBRARY_CHANGE)

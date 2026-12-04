@@ -22,7 +22,7 @@ class SystemWorkflowStatus(ToolbarRefresh):
                  entries=[{'task_id':7, 'position':1, 'title':'Fixture', 'eligible':False, 'reason':'approval needed'}])
         r['/api/queue'] = {'body': {'queue': q}}
         r['/api/board']['body']['queue'] = q
-        self.page([{'eval': "if(document.getElementById('exec-queue-state').textContent!=='Workflow · Awaiting approval')throw Error('stage missing');if(document.getElementById('run-state-text').textContent!=='Paused')throw Error('wrong system state');"}], r)
+        self.page([{'eval': "if(document.getElementById('exec-queue-state').textContent!=='Workflow · Approval required')throw Error('stage missing');if(document.getElementById('run-state-text').textContent!=='Paused')throw Error('wrong system state');"}], r)
 
 from test_task_kickoff import QueueFixture, todo_ticket
 

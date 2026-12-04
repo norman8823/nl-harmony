@@ -1925,6 +1925,9 @@ def blocker_row(ticket: dict, stage: object, gate: dict, next_action: dict) -> d
     for, shows that text labelled as text only: prose is never turned into an
     approval request, decision or button. A Blocked card with neither says so.
     """
+    # Retained stop metadata belongs to history after a terminal transition.
+    if ticket.get("status") in ("DONE", CANCELLED):
+        return {"shown": False, "value": None, "source": "none"}
     if gate["source"] != "unknown":
         return {"shown": True, **gate}
     blocked = stage == "Blocked" or ticket.get("status") == "BLOCKED"

@@ -105,30 +105,24 @@ class ToolbarRefresh(unittest.TestCase):
             {'snapshot':'last'}],r)
         self.assertGreaterEqual(out['snapshots']['last']['fetches']['/api/board'],6)
 
-    def test_changed_poll_preserves_queue_disclosure_and_active_draft(self):
+    def test_changed_poll_preserves_open_queue_review_dialog(self):
         r=responses()
         board=r['/api/board']['body']
         q=queue()
-        entry={'task_id':7,'title':'Fixture','position':1,'reason':'Fixture','approval':{
-            'id':'fixture','action':'task_execute','delivery':{'url':'http://localhost:8766'}}}
-        q['entries']=[entry]
+        q['available']=True
+        q['entries']=[{'task_id':7,'title':'Fixture','position':1,'eligible':False,'reason':'Review approval'}]
         board['queue']=q
+        r['/api/tasks/7/managed-review/preview']={'body':{'offer':{'scope':'Fixture',
+            'acceptance_criteria':['Current criteria'],'validation':{'commands':['python -m unittest']},
+            'roles':{},'budget':{'max_minutes':20}},'definition':{},'approval_request':{'id':'fixture'}}}
         changed={**board,'cards':[card(6,'Next'), *board['cards']]}
         self.page([
-            {'eval':"document.querySelector('.exec-queue-delivery-terms').open=true;"},
-            {'click':'.exec-queue-approval [data-decision="request_changes"]'},
-            {'type':'#feedback-fixture','text':'Keep this draft'},
+            {'click':'.queue-review'},
+            {'eval':"window.review=document.querySelector('dialog[open]');if(!review)throw Error('Missing dialog');"},
             {'respond':'/api/board','with':{'body':changed}},
-            {'eval':"""window.draft=document.getElementById('feedback-fixture');
-                draft.setSelectionRange(1,5);
-                await __app.refreshLive();
-                if(document.activeElement!==draft||draft.value!=='Keep this draft'||draft.selectionEnd!==5)
-                    throw Error('Draft changed during polling');
-                draft.blur();
-                await __app.refreshLive();
-                if(document.getElementById('feedback-fixture').value!=='Keep this draft'||
-                    !document.querySelector('.exec-queue-delivery-terms').open||
-                    !document.querySelector('#lanes .card[data-id="6"]'))throw Error('Updated board lost disclosure or draft');"""}],r)
+            {'eval':"""await __app.refreshLive();
+                if(document.querySelector('dialog[open]')!==review||!review.textContent.includes('Current criteria'))
+                    throw Error('Polling replaced approval dialog');"""}],r)
 
     def test_hidden_tab_and_tour_suspend_without_reporting_failure(self):
         self.page([

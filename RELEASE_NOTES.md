@@ -1,10 +1,11 @@
-# Harmony v0.1.1rc2
+# Harmony v0.1.1rc3
 
-This GitHub prerelease simplifies first-run Companion onboarding.
+Release candidate prepared for final publication approval; not yet tagged or published.
 
-- The Tour opens once on a fresh configuration. Skip it or replay it from the toolbar.
-- Its final step offers Connect Codex and Connect Claude Code when neither is connected. With a connected provider, Go to Tasks is primary and the other provider is optional.
-- Persistent Codex tool consent is available under Settings → Diagnostics.
-- Settings detects project validation commands and retains configured profiles. When detection is inconclusive, the coding agent can propose checks during task preparation for review in the existing execution approval.
+- Passing managed validation no longer rejects its own generated log as a checkout change in fresh Git repositories. Source files, tests, untracked project files and managed-check scripts remain covered.
+- Explicit Continue can revalidate a managed missing-evidence stop under its existing approval, preserving retry counters and stop history before independent review. Other blockers retain their resolution requirements.
+- Continue clears Investigating and displays held reasons in the visible Inspect panel.
+- Completed tasks no longer show resolved stops as current concerns; execution history is retained.
+- Queue approval review can refresh missing, stale or revoked approval after Stop.
 
-Install from the [versioned instructions](docs/install/0.1.1rc2.md). The guide uses a separate environment so an rc1 installation can remain in place.
+Install the locally built `harmony_nlh-0.1.1rc3-py3-none-any.whl` in an isolated environment for verification. Release tagging, public installation links and publication remain separate steps.

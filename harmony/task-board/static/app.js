@@ -34,9 +34,15 @@ let cards = [];
 let editing = null; // {mode: "edit", card}
 
 function say(text, kind = "ok") {
+  const inspect = document.getElementById("inspect");
+  const feedback = inspect.hidden ? document.getElementById("tasks-feedback") : inspect;
+  if (statusEl.parentElement !== feedback) {
+    feedback.insertBefore(statusEl, inspect.hidden ? null : document.getElementById("inspect-body"));
+  }
   statusEl.hidden = !text;
   statusEl.textContent = text || "";
   statusEl.dataset.kind = kind;
+  if (text && !inspect.hidden) statusEl.scrollIntoView?.({block: "nearest"});
 }
 
 function isUnknown(value) {
@@ -1246,6 +1252,7 @@ function replace(updated) {
  * at dispatch; this view only shows what it reported. */
 let controllerStatus = null;
 let queue = null; // the board payload's read-only queue view
+const queueReviewErrors = new Map();
 let obsQueue = null; // the same view from Observability's latest successful board read
 let inspectQueue; // while Inspect renders: the queue read with its card (null when unread); otherwise undefined
 
@@ -1272,6 +1279,11 @@ function queueLabel(id, title) {
 function renderQueue(matching = projectCards()) {
   const box = document.getElementById("exec-queue");
   const full = queue || {entries: [], state: "empty", available: true};
+  if (full.available !== false) {
+    for (const id of queueReviewErrors.keys()) {
+      if (!(full.entries || []).some(entry => entry.task_id === id && !entry.eligible)) queueReviewErrors.delete(id);
+    }
+  }
   const scoped = Boolean(projectFilter.value);
   const ids = new Set(matching.map(card => card.id));
   const belongs = row => row && ids.has(row.task_id);
@@ -1298,8 +1310,9 @@ function renderQueue(matching = projectCards()) {
   state.dataset.state = scoped ? (q.paused || q.hold || blocked.length ? "blocked" : q.current ? "running" : count ? "waiting" : "empty") : q.state;
   const activeCard = q.current && cards.find(c => c.id === q.current.task_id);
   const phase = activeCard ? taskPhase(activeCard, q) : null;
-  const stage = phase?.text || (q.paused || q.hold || blocked.length ? "Blocked"
-    : entries.some(entry => !entry.eligible) ? "Awaiting approval"
+  const stage = phase?.text || (q.paused || q.hold || blocked.length || entries.some(entry => queueReviewErrors.has(entry.task_id)) ? "Blocked"
+    : entries.some(entry => !entry.eligible && (!entry.approval || queueReviewErrors.has(entry.task_id))) ? "Approval required"
+    : entries.some(entry => !entry.eligible && entry.approval) ? "Awaiting approval"
     : entries.length ? "Queued" : "");
   state.textContent = stage ? "Workflow · " + stage : scoped && q.available !== false ? "No queued tasks for this project." : "";
   state.hidden = !state.textContent;
@@ -1392,7 +1405,9 @@ function renderQueue(matching = projectCards()) {
     item.dataset.id = entry.task_id;
     const name = el("a", "exec-queue-name", queueLabel(entry.task_id, entry.title));
     inspectLink(name, entry.task_id).setAttribute("aria-label", "Inspect " + name.textContent);
-    const eligibility = tag(entry.eligible ? "approved" : "awaiting approval", entry.eligible ? "tag-complete" : "unknown");
+    const reviewError = queueReviewErrors.get(entry.task_id);
+    const eligibility = tag(entry.eligible ? "approved" : reviewError ? "blocked"
+      : entry.approval ? "awaiting approval" : "approval required", entry.eligible ? "tag-complete" : "unknown");
     eligibility.title = entry.reason || "";
     const controls = el("span", "exec-queue-controls");
     const button = (label, cls, aria, disabled, handler) => {
@@ -1416,14 +1431,10 @@ function renderQueue(matching = projectCards()) {
     const card = cards.find(c => c.id === entry.task_id);
     const description = String(card?.description || card?.details || "").replace(/\s+/g, " ").trim();
     if (description) item.append(el("p", "exec-queue-description", description));
-    const pending = card && awaitingManagedApproval(card) ? pendingExecutionApprovals(card) : [];
-    const staged = q.serial_run === "staged";
-    const approval = pending.length ? approvalBlock(card, pending, null, true, true, true, staged)
-      : entry.approval ? queueApproval(entry) : null;
-    if (approval) {
-      const approve = approval.querySelector('[data-decision="approve"]');
-      if (approve && staged) approve.textContent = "Approve for queue";
-      item.append(approval);
+    if (!entry.eligible && card) {
+      button("Review approval", "queue-review", "Review approval for task #" + entry.task_id, false,
+        b => showExecutionTerms(card, "queue_review", b));
+      item.append(el("p", "exec-queue-parked-reason", reviewError || entry.reason || "Review the current execution terms."));
     }
     list.append(item);
   });
@@ -1433,31 +1444,6 @@ function renderQueue(matching = projectCards()) {
   document.getElementById("exec-queue-note").textContent = scoped
     ? (count || q.paused ? "Select All projects to manage the shared queue." : "")
     : [q.note, "Queue-wide controls apply to all projects."].filter(Boolean).join(" ");
-}
-
-/* A waiting task's execution decision, beside its reason: the same request, binding and route as Inspect. */
-function queueApproval(entry) {
-  const request = entry.approval;
-  const decision = el("div", "approval exec-queue-approval");
-  decision.dataset.request = request.id;
-  decision.dataset.action = request.action;
-  decision.dataset.state = "pending";
-  decision.append(el("p", "exec-queue-parked-reason", "Waiting for execution approval: " + entry.reason + "."));
-  if (request.checks) {
-    const checks = el("details", "exec-queue-checks");
-    checks.dataset.detailKey = "queue-checks-" + request.id;
-    checks.append(el("summary", null, "Checks"), el("p", "hint", request.checks));
-    decision.append(checks);
-  }
-  const delivery = deliveryTerms(request, { showCommand: false });
-  if (delivery) {
-    const exact = el("details", "exec-queue-delivery-terms");
-    exact.dataset.detailKey = "queue-delivery-" + request.id;
-    exact.append(el("summary", null, "Exact delivery terms"), delivery);
-    decision.append(exact);
-  }
-  decision.append(...pendingControls({ id: entry.task_id }, request, draftKey(request), { showDefer: false }));
-  return decision;
 }
 
 /* The local delivery an execution approval covers, exactly as its stored offer binds it: where the reviewed
@@ -1681,12 +1667,14 @@ async function continueEnvironment(taskId, offer, control) {
     const result = await api("/api/tasks/" + taskId + "/continuation/environment", {
       method: "POST", body: JSON.stringify({expected_revision: offer.expected_revision, binding: offer.binding}),
     });
+    environmentChecks.delete(taskId); // Refreshed controls must not inherit the completed request's busy state.
     if (String(taskId) === inspectId) {
       if (result.outcome === "awaiting_approval") inspectFocus = "decision";
       await loadInspect();
     } else await load();
     say(result.message, result.outcome === "held" ? "error" : "ok");
   } catch (error) {
+    environmentChecks.delete(taskId);
     if (error.payload?.stale && String(taskId) === inspectId) await loadInspect();
     say(error.message, "error");
   } finally {
@@ -1864,7 +1852,9 @@ async function showExecutionTerms(card, intent, button) {
   try {
     const shown = await api(endpoint + "preview", {method: "POST", body: JSON.stringify(terms)});
     const dialog = el("dialog", "execution-confirmation");
-    const label = intent === "queue" ? "Approve & queue" : "Approve & start";
+    const queueReview = intent === "queue_review";
+    if (queueReview) { queueReviewErrors.delete(card.id); await load(); renderQueue(); }
+    const label = queueReview ? "Approve" : intent === "queue" ? "Approve & queue" : "Approve & start";
     dialog.setAttribute("aria-label", intent ? label : "Proposed execution");
     dialog.append(el("h2", null, card.title), el("p", null, shown.offer.scope),
       el("strong", null, "Acceptance criteria"), definitionList(shown.offer.acceptance_criteria, "No criteria recorded"),
@@ -1886,12 +1876,18 @@ async function showExecutionTerms(card, intent, button) {
     dialog.append(close);
     if (intent) {
       const confirm = el("button", "primary", label);
-      dialog.append(el("p", null, intent === "queue" ? "Run when eligible, including immediately if the queue is idle." : "Start this task under the displayed terms."), confirm);
+      dialog.append(el("p", null, queueReview ? (queue?.serial_run === "staged" ? "Keep this task’s queue position. Choose Start queue after all waiting tasks are approved." : "Keep this task’s queue position and run when eligible under the existing queue rules.")
+        : intent === "queue" ? "Run when eligible, including immediately if the queue is idle." : "Start this task under the displayed terms."), confirm);
       confirm.onclick = async () => {
         confirm.disabled = true;
         try {
-          const result = await api(endpoint + "approve", {method: "POST", body: JSON.stringify({...terms, review_token: shown.review_token})});
-          dialog.close(); say(result.message); await load();
+          const request = shown.approval_request;
+          const result = await api(queueReview ? "/api/tasks/" + card.id + "/approval/decide" : endpoint + "approve",
+            {method: "POST", body: JSON.stringify(queueReview
+              ? {request_id: request.id, action: request.action, gate_id: request.gate_id,
+                 binding: request.binding_token, decision: "approve"}
+              : {...terms, review_token: shown.review_token})});
+          dialog.close(); say(result.message || result.queue?.message || result.kickoff?.message || "Execution approval recorded."); await load();
         } catch (error) {
           dialog.querySelector(".error")?.remove();
           dialog.append(el("p", "error", error.message));
@@ -1901,7 +1897,11 @@ async function showExecutionTerms(card, intent, button) {
     }
     dialog.addEventListener("close", () => dialog.remove(), {once:true});
     document.body.append(dialog); dialog.showModal();
-  } catch (error) { say(error.message, "error"); if (intent) openPrepare(card.id); }
+  } catch (error) {
+    say(error.message, "error");
+    if (intent === "queue_review") { queueReviewErrors.set(card.id, error.message); await load(); renderQueue(); }
+    else if (intent) openPrepare(card.id);
+  }
   finally { button.disabled = false; }
 }
 

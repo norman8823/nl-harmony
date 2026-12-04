@@ -49,8 +49,8 @@ class ExecutionApprovalPlacement(ui.BoardFixture):
             {"task_id": 150, "title": card["title"], "position": 1, "eligible": False,
              "reason": "Approval required", "approval": card["approvals"][0]}]}
         shot = self.page("#kanban", self.responses([card], queue), [{"snapshot": "s"}])["s"]
-        self.assertEqual(shot["queue"]["text"].count("150-task_execute-1 · pending"), 1)
-        self.assertIn("Five checks with worst examples", shot["queue"]["text"])
+        self.assertEqual(shot["queue"]["text"].count("Review approval"), 1)
+        self.assertNotIn("Five checks with worst examples", shot["queue"]["text"])
         self.assertIn("Remove", shot["queue"]["shown"])
         self.assertEqual(shot["requests"], [])
 
@@ -87,14 +87,18 @@ class ExecutionApprovalPlacement(ui.BoardFixture):
         card = self.pending("Next")
         responses = self.responses([card], {"available": True, "state": "waiting", "entries": [
             {"task_id": 150, "position": 1, "title": card["title"], "eligible": False, "approval": card["approvals"][0]}]})
-        responses["/api/tasks/150/approval/decide"] = {"body": {
-            "ok": True, "kickoff": {"outcome": "not_admitted", "message": "Approved; checkout busy"}}}
+        request = card['approvals'][0]
+        responses['/api/tasks/150/managed-review/preview'] = {'body': {
+            'offer': request['execution_offer'], 'definition': {}, 'approval_request': request}}
+        responses["/api/tasks/150/approval/decide"] = {"body": {"ok": True}}
         shots = self.page("#kanban", responses, [
-            {"click": '#exec-queue [data-request="150-task_execute-1"] [data-decision="approve"]'},
-            {"wait": 50}, {"snapshot": "s"}])
+            {"click": '#exec-queue .queue-review'},
+            {"eval": "if(!document.querySelector('dialog[open]').textContent.includes('Five checks with worst examples'))throw Error('Missing criteria')"},
+            {"click": 'dialog[open] .primary'}, {"snapshot": "s"}])
         posts = shots["s"]["requests"]
-        self.assertEqual(len(posts), 1)
-        self.assertEqual(posts[0]["path"], "/api/tasks/150/approval/decide")
-        self.assertEqual(posts[0]["body"]["binding"], "exact-offer-binding")
-        self.assertEqual(posts[0]["body"]["request_id"], "150-task_execute-1")
-        self.assertEqual(posts[0]["body"]["decision"], "approve")
+        self.assertEqual(len(posts), 2)
+        self.assertEqual(posts[0]['body']['intent'], 'queue_review')
+        self.assertEqual(posts[1]["path"], "/api/tasks/150/approval/decide")
+        self.assertEqual(posts[1]["body"]["binding"], "exact-offer-binding")
+        self.assertEqual(posts[1]["body"]["request_id"], "150-task_execute-1")
+        self.assertEqual(posts[1]["body"]["decision"], "approve")

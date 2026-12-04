@@ -442,8 +442,17 @@ def continue_task(board, config, task_id, *, actor, now, live=(), probe=None, la
                     request_id='changed-' + te._digest({'task': task_id, 'revision': ticket['board']['revision']}),
                     expected_revision=ticket['board']['revision'], actor=actor, now=now, live=live, probe=probe,
                     admit=admit, prepare_changed_terms=True)
+            # Explicit Continue can verify a managed validation stop using the same
+            # guarded recheck as the environment action. It grants no automatic
+            # retries and cannot resolve a writer/reviewer's permission decision.
+            validation_hold = te._environment_hold(board, task_id, active) or {}
+            verify_validation = (not automatic and environment_resolution is None and not hold
+                and validation_hold.get('kind') == 'escalation'
+                and validation_hold.get('classification') == te.task_recovery.MISSING_EVIDENCE
+                and bool((active.get('evidence_plan') or {}).get('checks')))
             outcome = te.resume_interrupted(board, config, task_id, active["workflow_id"], live=live, now=now, probe=probe,
-                environment_resolution=environment_resolution, admit=admit, actor=actor, explicit=not automatic)
+                environment_resolution=environment_resolution, admit=admit, actor=actor, explicit=not automatic,
+                verify_environment=verify_validation)
             return {"task_id": task_id, "workflow_id": active["workflow_id"], **outcome}
         if decision['state'] == 'resume':
             return {'task_id': task_id, 'workflow_id': active['workflow_id'], 'outcome': 'recovery_required',

@@ -6,7 +6,7 @@
 
 Harmony adds a persistent task model and deterministic workflow coordination to native coding-agent CLIs. Developers can track ordinary interactive sessions or approve managed work that uses distinct implementation and independent review roles.
 
-[Product overview](https://norman8823.github.io/nl-harmony/) · [Release v0.1.1rc2](https://github.com/norman8823/nl-harmony/releases/tag/v0.1.1rc2) · [MIT License](LICENSE)
+[Product overview](https://norman8823.github.io/nl-harmony/) · [Release v0.1.1rc3](https://github.com/norman8823/nl-harmony/releases/tag/v0.1.1rc3) · [MIT License](LICENSE)
 
 ## Install and start
 
@@ -17,10 +17,10 @@ Requires macOS or Linux, Python 3.11+, Git, and at least one installed and authe
 Paste into Claude Code or Codex:
 
 ```text
-Install Harmony using the instructions at https://norman8823.github.io/nl-harmony/install/0.1.1rc2.md. Ask before making changes, verify installation, and return the local Harmony Companion URL.
+Install Harmony using the instructions at https://norman8823.github.io/nl-harmony/install/0.1.1rc3.md. Ask before making changes, verify installation, and return the local Harmony Companion URL.
 ```
 
-The [versioned installation guide](docs/install/0.1.1rc2.md) also includes manual commands and wheel checksum verification.
+The [versioned installation guide](docs/install/0.1.1rc3.md) also includes manual commands and wheel checksum verification.
 
 ### Work from any repository
 
@@ -65,28 +65,7 @@ Optional per-task branches and read-only investigators are supported. See the [w
 
 ### Operating modes
 
-| Mode | Behavior |
-| --- | --- |
-| Off | Disable automatic tracking for a repository. |
-| Track only | Work directly in Claude Code or Codex while Harmony tracks tasks, progress and supported usage. |
-| Managed | Coordinate explicitly approved implementation, validation, independent review and corrections. |
-
-### Using one provider
-
-Harmony does not require two subscriptions. In Companion Settings, enable your preferred provider and choose **Track only** or **Managed** for the repository. Managed execution uses separate sessions for implementation and review when only one provider is enabled.
-
-| Capability | Codex only | Claude Code only |
-| --- | --- | --- |
-| Automatic task tracking and Kanban | Supported | Supported |
-| Persistent task context | Supported | Supported |
-| Recorded task-level token usage | When available | When available |
-| Weekly allowance | Native Codex interface | Periodic native CLI `/usage` check |
-| Managed execution | Supported | Supported |
-
-To enable tracking, install the appropriate integration from the Harmony environment (`nlh codex install` or `nlh claude install`), review any required hook permissions and restart the coding-agent session. Open a repository in your agent and select **Track only** in Companion Settings.
-
-Claude's allowance readings depend on its native CLI output rather than a versioned usage API, so readings may be delayed or unavailable. Missing measurements remain unknown.
-
+**Track only** supports ordinary interactive work with either provider. **Managed** adds approved execution, validation, review and corrections; one or both providers can be configured. **Off** disables automatic tracking for a repository.
 
 ### Set up the full multi-agent workflow
 
