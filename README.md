@@ -20,7 +20,7 @@ Paste into Claude Code or Codex:
 Install Harmony using the instructions at https://norman8823.github.io/nl-harmony/install/current.md. Ask before making changes, verify installation, and return the local Harmony Companion URL.
 ```
 
-The [installation guide](https://norman8823.github.io/nl-harmony/install/current.md) also includes manual commands and wheel checksum verification.
+The [installation guide](https://github.com/norman8823/nl-harmony/blob/main/docs/install/current.md) also includes manual commands and wheel checksum verification.
 
 ### Work from any repository
 
