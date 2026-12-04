@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Harmony coordinates Claude Code and OpenAI Codex, with local task management, independent review and observability.">
+  <title>Harmony — NL Intelligence</title>
+  <style>
+    :root { color-scheme: light; --ink: #202124; --muted: #62636b; --paper: #f8f7f3; --line: #dedbd5; --accent: #252b38; }
+    * { box-sizing: border-box; } body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.6 system-ui, sans-serif; }
+    main, nav, footer { max-width: 980px; margin: auto; padding: 0 24px; } nav { display: flex; align-items: center; justify-content: space-between; padding-top: 25px; padding-bottom: 25px; border-bottom: 1px solid var(--line); } a { color: var(--accent); } nav a { text-decoration: none; font-weight: 600; } .brand { color: var(--ink); letter-spacing: -.03em; font-weight: 750; } .hero { padding: 65px 0 36px; max-width: 760px; } .eyebrow { color: var(--accent); font-size: 13px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; } h1 { font-size: clamp(36px, 6vw, 62px); line-height: 1.08; letter-spacing: -.055em; margin: 14px 0 20px; } h2 { letter-spacing: -.035em; margin: 0 0 10px; } p { color: var(--muted); } .hero p { font-size: 20px; } .install { background: white; border: 1px solid var(--line); padding: 26px; border-radius: 12px; } .prompt { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 16px; background: #eeedf0; border-radius: 8px; } pre { flex: 1 1 360px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font-size: 14px; } button { border: 0; border-radius: 7px; padding: 11px 16px; background: var(--accent); color: white; cursor: pointer; font-weight: 650; } button:focus-visible, a:focus-visible { outline: 3px solid #b87b38; outline-offset: 3px; } .small { font-size: 14px; } figure { margin: 40px 0 28px; } img { width: 100%; height: auto; border: 1px solid var(--line); border-radius: 10px; } figcaption { font-size: 13px; color: var(--muted); margin-top: 8px; } footer { border-top: 1px solid var(--line); margin-top: 35px; padding-top: 22px; padding-bottom: 36px; color: var(--muted); font-size: 14px; }
+
+    nav .brand { font-size: 19px; }
+    .hero { padding-bottom: 30px; }
+    .hero .tagline { font-size: 18px; font-weight: 650; color: var(--ink); margin: 18px 0 24px; }
+    .actions { display:flex; gap: 10px; flex-wrap: wrap; }
+    .cta { display:inline-block; background:var(--accent); color:white; text-decoration:none; border-radius:7px; padding:11px 18px; font-weight:650; }
+    .secondary { background:transparent; color:var(--accent); border:1px solid var(--line); }
+    .section { margin: 50px 0; }
+    .section h2 { font-size: clamp(25px, 4vw, 34px); line-height:1.2; }
+    .section > p { max-width: 740px; }
+    [aria-labelledby="workflow-heading"] > p { max-width:none; }
+    .workflow { margin:28px 0 0; padding:22px; background:#fff; border:1px solid var(--line); border-radius:12px; }
+    .workflow-top { display:flex; justify-content:space-between; gap:10px; align-items:center; flex-wrap:wrap; }
+    .workflow-top .eyebrow { margin:0; }
+    .workflow-top button { background:transparent; color:#77747a; font-size:12px; font-weight:400; padding:6px 10px; border:1px solid #dedbd5; border-radius:5px; } .workflow-top button:hover { background:#f1efeb; color:#444; }
+    .workflow-grid { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:16px; margin-top:20px; }
+    .step { position:relative; border:1px solid var(--line); border-radius:8px; padding:13px 11px; background:#f5f3ef; min-height:114px; transition:background .25s,border-color .25s,box-shadow .25s; }
+    .step:not(:last-child)::after { content:'›'; position:absolute; right:-13px; top:36%; color:#9999a1; font-size:22px; font-weight:700; }
+    .step small { display:block; font-size:10px; font-weight:750; color:var(--muted); text-transform:uppercase; letter-spacing:.06em; }
+    .step strong { display:block; font-size:15px; line-height:1.25; margin:8px 0; }
+    .step span { display:block; font-size:12px; line-height:1.4; color:var(--muted); }
+    .step[data-stage="implement"] small { color:#b65c32; } .step[data-stage="review"] small { color:#4269a2; }
+    .step.active { background:#f0f0f3; border-color:var(--accent); box-shadow:0 0 0 2px #252b3819; }
+    .step.active[data-stage="implement"] { background:#fcece2; border-color:#b65c32; }
+    .step.active[data-stage="review"] { background:#e9eef9; border-color:#4269a2; }
+    .correction { margin:14px 12% 0 40%; border-top:1px dashed #b65c32; font-size:12px; padding:6px 0 0; text-align:center; color:#974c2c; }
+    .correction.active { font-weight:700; border-top:2px solid #b65c32; }
+    .workflow-status { min-height:48px; margin:14px 0 0; padding:10px 12px; background:#f2f1f3; border-radius:6px; font-size:14px; color:var(--ink); }
+    .feature-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; margin-top:24px; }
+    .feature { border-top:1px solid var(--line); padding:16px 4px 6px; }
+    .feature h3 { margin:0 0 6px; font-size:19px; letter-spacing:-.025em; }
+    .feature p { margin:0; }
+    .companion figure { margin:24px 0 32px; }
+    .companion figure h3 { margin:0 0 8px; font-size:19px; }
+    .companion figure p { margin:0 0 14px; }
+    #get-started { scroll-margin-top:16px; margin:48px 0; }
+    @media (max-width:650px) { .hero { padding-top:38px; } .workflow-grid { grid-template-columns:1fr; gap:14px; } .step { min-height:0; } .step:not(:last-child)::after { content:'⌄'; top:auto; right:50%; bottom:-21px; z-index:1; } .correction { margin:12px 0; } .feature-grid { grid-template-columns:1fr; gap:4px; } }
+    @media (prefers-reduced-motion:reduce) { .step { transition:none; } }
+
+    .workflow-grid .step { opacity:1; transform:none; transition: opacity .5s ease, transform .5s ease, border-color .25s, background .25s; }
+    .workflow.animating .step:not(.revealed) { opacity:0; transform:translateY(10px) scale(.97); }
+    .workflow.animating .step:not(.revealed)::after { opacity:0; }
+    .workflow.animating .step:not(.connected)::after { opacity:0; }
+    .step.revealed { background:#fff; }
+    .step.revealed[data-stage="implement"] { background:#fff5ef; border-color:#e3b49b; }
+    .step.revealed[data-stage="review"] { background:#eff3fc; border-color:#adbee0; }
+    .step.revealed[data-stage="done"] { background:#f0f1f5; border-color:#b8beca; }
+    .step.active { box-shadow:none; border-color:var(--line); }
+    .correction { opacity:1; min-height:32px; transition:opacity .4s; }
+    .workflow.animating .correction:not(.revealed) { opacity:0; }
+    .correction.active { background:#fff3e9; border:1px dashed #b65c32; border-radius:6px; padding:8px; }
+    @keyframes return-pulse { 50% { transform:translateY(-3px); box-shadow:0 0 0 3px #e1a07b55; } }
+    @media(prefers-reduced-motion:reduce) { .workflow-grid .step,.correction { transition:none; } .step.returning { animation:none; } }
+
+    .workflow { background:#fcfbf8; padding:24px; }
+    .workflow-diagram { position:relative; padding-top:49px; }
+    .workflow-grid { margin-top:0; gap:16px; }
+    .workflow-grid .step { padding:14px 12px 16px; min-height:158px; border-radius:10px; background:#f3f1ed; border:1px solid #d9d6d0; }
+    .step[data-stage="plan"],.step[data-stage="review"] { background:#fff; border-color:#cfd6e1; }
+    .step[data-stage="implement"] { background:#fff0e7; border-color:#e7c1ae; }
+    .step[data-stage="done"] { background:#f4f2ee; border-color:#cac5be; }
+    .step .provider { display:flex; align-items:center; gap:6px; min-height:28px; white-space:nowrap; font-size:10px; letter-spacing:.075em; }
+    .step .provider span { display:inline; font:inherit; color:inherit; }
+    .step .provider-logo { width:24px; height:24px; flex-shrink:0; color:#17191c; }
+    .step .claude-logo { color:#bb6032; }
+    .step[data-stage="plan"] .provider,.step[data-stage="review"] .provider { color:#2b5990; }
+    .step[data-stage="implement"] .provider { color:#a74e26; }
+    .stage-icon { font-size:18px!important; line-height:1; color:#494952!important; }
+    .step strong { font-size:18px; letter-spacing:-.035em; margin:9px 0; }
+    .step > span { font-size:12px; line-height:1.55; }
+    .step:not(:last-child)::after { content:'➜'; right:-16px; top:39%; font-size:16px; color:#85838b; }
+    .return-arc { position:absolute; left:40%; width:40%; top:0; height:52px; opacity:1; transition:opacity .45s; color:#a74e26; text-align:center; font-size:12px; }
+    .return-arc svg { position:absolute; inset:0; width:100%; height:100%; }
+    .return-arc span { position:relative; padding:0 5px; background:#fcfbf8; }
+    .workflow.animating .return-arc:not(.revealed),.workflow.animating .investigator-branch:not(.revealed) { opacity:0; }
+    .investigator-branch { margin:0 12% 0 40%; font-size:12px; opacity:1; transition:opacity .4s; }
+    .branch-line { height:22px; border-left:1px dashed #9098a7; border-right:1px dashed #9098a7; width:48%; margin:0 auto; }
+    .investigator-card { border:1px dashed #aebed5; border-radius:9px; padding:12px 14px; background:#f3f6fb; }
+    .investigator-card strong { display:block; color:#252b38; font-size:14px; }
+    .investigator-card span { color:var(--muted); }
+    .workflow-status { background:#f2efea; }
+    @media(max-width:760px) { .workflow-diagram { padding-top:0; } .workflow-grid { grid-template-columns:1fr; } .workflow-grid .step { min-height:0; padding:16px; } .step:not(:last-child)::after { content:'↓'; top:auto; right:50%; bottom:-18px; } .return-arc { position:relative; left:auto; width:auto; height:25px; margin-bottom:10px; } .return-arc svg { display:none; } .return-arc span::before { content:'↶ '; } .investigator-branch { margin:0; } }
+    @media(prefers-reduced-motion:reduce) { .return-arc,.investigator-branch { transition:none; } }
+    .workflow-diagram { padding-top:65px; }
+    .return-arc { top:14px; }
+    .return-arc span { position:absolute; top:-16px; left:50%; transform:translateX(-50%); padding:0; background:none; white-space:nowrap; }
+    @media(max-width:760px) { .workflow-diagram { padding-top:0; } .return-arc { top:0; } .return-arc span { position:static; transform:none; } }
+    .workflow-grid .step[data-stage="done"] { background:#e7f3eb; border-color:#a2c9ae; }
+    .step[data-stage="done"] .provider,.step[data-stage="done"] .stage-icon { color:#26734b!important; }
+    .diagram-title { margin:0; font-size:19px; font-weight:700; letter-spacing:-.025em; }
+
+    .board-demo { background:#141414; border:1px solid #303030; border-radius:10px; color:#eee; padding:14px; font-size:12px; overflow:hidden; }
+    .board-demo-head { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:13px; }
+    .board-project { color:#aaa; display:flex; gap:9px; align-items:center; } .board-project b { color:#eee; border:1px solid #638ed3; padding:4px 10px; border-radius:5px; font-weight:600; }
+    .board-demo button { background:transparent; color:#aaa; font-size:11px; font-weight:400; border:1px solid #393939; padding:5px 8px; border-radius:5px; }
+    .board-demo button:hover { color:#fff; border-color:#777; }
+    .board-scroll { overflow-x:auto; padding:1px 0 4px; }
+    .board-lanes { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; min-width:690px; }
+    .board-lane { min-height:318px; border:1px solid #303030; border-radius:8px; background:#0e0e0e; padding:8px; min-width:0; }
+    .board-lane-header { font-size:12px; font-weight:700; padding:4px 2px 10px; border-bottom:1px solid #292929; margin-bottom:8px; }
+    .board-lane-header span { color:#909090; font-weight:400; margin-left:4px; }
+    .board-lane[data-lane="progress"] .board-lane-header { color:#83adfa; } .board-lane[data-lane="blocked"] .board-lane-header { color:#efb56a; } .board-lane[data-lane="done"] .board-lane-header { color:#82d492; }
+    .board-card { position:relative; background:#202020; border:1px solid #333; border-left:3px solid #ddd; border-radius:7px; padding:9px; margin-bottom:8px; min-width:0; }
+    .board-lane[data-lane="progress"] .board-card { border-left-color:#75a0f0; } .board-lane[data-lane="blocked"] .board-card { border-left-color:#edab5c; } .board-lane[data-lane="done"] .board-card { border-left-color:#75c989; }
+    .board-card .task-no { display:block; color:#87adf2; font-size:11px; font-weight:700; margin-bottom:4px; }
+    .board-card strong { font-size:12px; line-height:1.35; display:block; overflow-wrap:anywhere; }
+    .companion .board-card p { color:#aaa; font-size:11px; line-height:1.4; margin:5px 0 0; }
+    .board-card .card-state { color:#88d29a; font-size:10px; margin-top:5px; display:block; }
+    .board-lane[data-lane="todo"] .moving-task .card-state { color:#c9b489; } .board-lane[data-lane="progress"] .moving-task .card-state { color:#83adfa; }
+    .moving-task { z-index:3; box-shadow:0 3px 12px #0007; }
+    .board-demo-caption { padding:8px 2px 0; color:#aaa; font-size:11px; }
+    @media(max-width:760px) { .board-demo { padding:10px; } }
+
+    .board-lanes { min-width:820px; height:590px; grid-template-rows:minmax(0,1fr); align-items:stretch; }
+    .board-lane { height:100%; min-height:0; padding:8px; }
+    .board-card { padding:9px 8px; }
+    .board-card-top { display:flex; gap:4px; flex-wrap:wrap; align-items:center; justify-content:space-between; margin-bottom:4px; }
+    .board-card .task-no { margin:0; }
+    .card-badge { font-size:9px; line-height:1.25; border:1px solid #444; border-radius:10px; padding:2px 5px; color:#c9b489; white-space:nowrap; }
+    .board-lane[data-lane="done"] .card-badge { color:#83d18c; border-color:#35543d; background:#202b22; }
+    .board-lane[data-lane="progress"] .card-badge { color:#83adfa; border-color:#3c4f72; }
+    .board-lane[data-lane="blocked"] .card-badge { color:#e4a956; border-color:#6b4b27; }
+    .board-card-actions { display:flex; flex-wrap:wrap; gap:4px; margin-top:8px; }
+    .mini-action { display:inline-block; background:#1b1b1b; border:1px solid #363636; border-radius:4px; color:#ddd; padding:3px 5px; font-size:10px; line-height:1.2; white-space:nowrap; }
+    .card-label { color:#888; font-size:9px; text-transform:uppercase; letter-spacing:.04em; margin-top:10px; }
+    .companion .board-card .card-next { color:#ddd; margin:3px 0 0; }
+    .companion .board-card .card-blocker { color:#efb56a; font-style:italic; margin:3px 0 0; }
+    .card-metric { color:#999; font:10px/1.4 ui-monospace,monospace; margin-top:6px; overflow-wrap:anywhere; }
+    .archived-label { float:right; color:#ccc!important; border:1px solid #393939; background:#202020; padding:1px 4px; border-radius:4px; font-size:10px; margin:0!important; }
+    .board-latest { margin-left:auto; color:#85aaf1; font-size:11px; opacity:0; }
+    .board-latest.visible { opacity:1; }
+    .board-demo-head { min-height:30px; }
+
+    .feedback-section { border-top:1px solid var(--line); padding-top:28px; }
+    #feedback-dialog { width:min(480px, calc(100% - 32px)); max-height:calc(100% - 32px); overflow:auto; padding:24px; border:1px solid var(--line); border-radius:12px; background:var(--paper); color:var(--ink); box-shadow:0 12px 48px #0003; }
+    #feedback-dialog::backdrop { background:#17191c70; }
+    .feedback-dialog-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:16px; }
+    .feedback-dialog-head h2 { margin:0; }
+    #feedback-close { background:transparent; color:var(--muted); font-size:24px; padding:3px 9px; line-height:1; }
+    #feedback-form label { display:block; font-weight:600; font-size:14px; margin:14px 0 5px; }
+    #feedback-form select,#feedback-form input,#feedback-form textarea { width:100%; padding:10px; border:1px solid var(--line); border-radius:6px; background:#fff; color:var(--ink); font:inherit; }
+    #feedback-form textarea { resize:vertical; }
+    .feedback-note,#feedback-status { font-size:13px; color:var(--muted); }
+    #feedback-submit:disabled { opacity:.65; cursor:wait; }
+    #feedback-status:empty { display:none; }
+  </style>
+</head>
+<body>
+  <nav><span class="brand">🤝 Harmony <span style="display:block;font-size:12px;font-weight:400;color:var(--muted);letter-spacing:0">by NL Intelligence</span></span><a href="https://github.com/norman8823/nl-harmony">GitHub ↗</a></nav>
+  <main>
+    <section class="hero">
+      <div class="eyebrow">Open source · Local-first</div>
+      <h1>Multiple Models,<br>Single Workflow</h1>
+      <p>Build with Claude Code and OpenAI Codex as one coordinated development team. Harmony brings agent orchestration, an execution harness, task management, context continuity and observability together in a local-first development workspace.</p>
+      <p class="tagline">Less managing. More building.</p>
+      <div class="actions"><a class="cta" href="#get-started">Get started</a><a class="cta secondary" href="https://github.com/norman8823/nl-harmony">View on GitHub ↗</a></div>
+    </section>
+    <section class="section" aria-labelledby="workflow-heading">
+      <h2 id="workflow-heading">Your coding agents, working in harmony.</h2>
+      <p>Coordinate implementation, validation and independent review across models.</p>
+      <div class="workflow" aria-label="Illustrative Harmony task workflow">
+        <div class="workflow-top"><h3 class="diagram-title">The Harmony workflow</h3><button id="workflow-toggle" type="button">Pause animation</button></div>
+        <div class="workflow-diagram">
+          <div class="return-arc" id="correction" aria-label="Corrections return from Codex to Claude">
+            <svg viewBox="0 0 320 52" preserveAspectRatio="none" aria-hidden="true"><defs><marker id="return-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5L0 7Z" fill="#b65c32"/></marker></defs><path d="M274 44 Q160 -14 46 44" fill="none" stroke="#b65c32" stroke-width="1.8" marker-end="url(#return-arrow)"/></svg>
+            <span>Corrections</span>
+          </div>
+          <div class="workflow-grid">
+            <div class="step" data-stage="plan"><small class="provider"><svg aria-hidden="true" class="provider-logo codex-logo" fill="currentColor" fill-rule="evenodd" height="1em" style="flex:none;line-height:1" viewBox="0 0 24 24" width="1em" xmlns="http://www.w3.org/2000/svg"><title>OpenAI</title><path d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"></path></svg><span>CODEX</span></small><strong>Define &amp; plan</strong><span>Scope and acceptance criteria<br>Proposed approach</span></div>
+            <div class="step" data-stage="approve"><small class="provider human-label"><span class="stage-icon">✓</span><span>HUMAN GATE</span></small><strong>Approve</strong><span>Review the scope, limits and execution terms</span></div>
+            <div class="step" data-stage="implement"><small class="provider"><svg aria-hidden="true" class="provider-logo claude-logo" fill="currentColor" fill-rule="evenodd" height="1em" style="flex:none;line-height:1" viewBox="0 0 24 24" width="1em" xmlns="http://www.w3.org/2000/svg"><title>Claude</title><path d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"></path></svg><span>CLAUDE</span></small><strong>Implement</strong><span>Write and modify code<br>Run targeted tests<br>Address review findings</span></div>
+            <div class="step" data-stage="review"><small class="provider"><svg aria-hidden="true" class="provider-logo codex-logo" fill="currentColor" fill-rule="evenodd" height="1em" style="flex:none;line-height:1" viewBox="0 0 24 24" width="1em" xmlns="http://www.w3.org/2000/svg"><title>OpenAI</title><path d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"></path></svg><span>CODEX</span></small><strong>Review</strong><span>Independent, fresh context<br>Validate against criteria</span></div>
+            <div class="step" data-stage="done"><small class="provider"><span class="stage-icon">✓</span><span>VERIFIED</span></small><strong>Complete</strong><span>Required checks pass<br>Outcome recorded</span></div>
+          </div>
+        </div>
+        <p class="workflow-status" id="workflow-status">Define the task and its acceptance criteria.</p>
+      </div>
+    </section>
+    <section class="section" aria-labelledby="features-heading">
+      <h2 id="features-heading">From individual agents to coordinated development.</h2>
+      <div class="feature-grid">
+        <article class="feature"><h3>Orchestrate your agents.</h3><p>Give each model a distinct role. Coordinate planning, implementation, independent review and corrections. Queue approved tasks and let Harmony manage their progression.</p></article>
+        <article class="feature"><h3>Keep your work moving.</h3><p>Organize development tasks on a persistent Kanban board. Define requirements, track progress and manage dependencies across projects.</p></article>
+        <article class="feature"><h3>Pick up where you left off.</h3><p>Preserve decisions, acceptance criteria and checkpoints across sessions. Give your agents the context they need to continue where they left off.</p></article>
+        <article class="feature"><h3>Know where your tokens go.</h3><p>See model-level token consumption, cache utilization, provider allowances and execution history. Understand the resources behind every task.</p></article>
+        <article class="feature"><h3>Stay in control.</h3><p>Set execution limits, review outcomes and approve important decisions. Harmony's execution harness keeps work within defined scope and validation requirements.</p></article>
+        <article class="feature"><h3>Verify your agents’ work.</h3><p>Have a separate agent review implementation against your acceptance criteria. Track test results, review findings and corrections before marking work complete.</p></article>
+      </div>
+    </section>
+    <section class="section" aria-labelledby="provider-heading">
+      <h2 id="provider-heading">Use one agent or both.</h2>
+      <p>Connect Claude Code and Codex for a managed workflow that combines implementation and independent review. Prefer to work with one provider, or make the most of a single subscription? Harmony still gives you persistent task tracking, context continuity and model-level observability.</p>
+    </section>
+    <section class="section companion" aria-labelledby="companion-heading">
+      <h2 id="companion-heading">Meet Harmony Companion</h2>
+      <p>Two complementary views bring your development workflow and resource consumption together.</p>
+      <figure><h3>Tasks:</h3><p>Manage your development pipeline, queue approved work, track progress, and see which tasks need your attention.</p><div class="board-demo" id="atlas-board" aria-label="Illustrative Atlas task board animation">
+      <div class="board-demo-head"><div class="board-project">Project <b>Atlas <span aria-hidden="true">⌄</span></b></div><span id="board-latest" class="board-latest">#150 · Completed</span><button type="button" id="board-toggle">Pause animation</button></div>
+      <div class="board-scroll"><div class="board-lanes">
+        <div class="board-lane" data-lane="todo"><div class="board-lane-header">To Do <span class="lane-count">3</span></div>
+          <div class="board-card"><div class="board-card-top"><span class="task-no">Task #131</span></div><strong>[P1] Verify scheduled backup jobs</strong><p>Check recent job results and alerts.</p><div class="board-card-actions" aria-hidden="true"><span class="mini-action">Start</span><span class="mini-action">Queue</span><span class="mini-action">Inspect</span><span class="mini-action">Cancel</span></div></div>
+          <div class="board-card"><div class="board-card-top"><span class="task-no">Task #132</span></div><strong>[P1] Fix search pagination regression</strong><p>Results repeat when moving to page two.</p><div class="board-card-actions" aria-hidden="true"><span class="mini-action">Start</span><span class="mini-action">Queue</span><span class="mini-action">Inspect</span><span class="mini-action">Cancel</span></div></div>
+          <div class="board-card moving-task" id="atlas-moving-task"><div class="board-card-top"><span class="task-no">Task #150</span><span class="card-badge" id="atlas-task-state">Queued</span></div><strong>[P1] Add dashboard accessibility checks</strong><div id="atlas-task-details"><p>Validate keyboard navigation and accessibility labels.</p></div><div id="atlas-task-actions"><div class="board-card-actions" aria-hidden="true"><span class="mini-action">Start</span><span class="mini-action">Queue</span><span class="mini-action">Inspect</span><span class="mini-action">Cancel</span></div></div></div>
+        </div>
+        <div class="board-lane" data-lane="progress"><div class="board-lane-header">In Progress <span class="lane-count">1</span></div>
+          <div class="board-card"><div class="board-card-top"><span class="task-no">Task #130</span></div><strong>Add CSV export to reports</strong><div class="card-label">Next action</div><p class="card-next">Implement export and run tests.</p><div class="card-metric">Elapsed 12m 29s</div><div class="card-metric">Provider runs · 260k tok</div><div class="board-card-actions" aria-hidden="true"><span class="mini-action">Inspect</span><span class="mini-action">Cancel</span></div></div>
+        </div>
+        <div class="board-lane" data-lane="blocked"><div class="board-lane-header">Blocked <span class="lane-count">1</span></div>
+          <div class="board-card"><div class="board-card-top"><span class="task-no">Task #134</span><span class="card-badge">Waiting for approval</span></div><strong>[P1] Fix intermittent API timeout</strong><div class="card-label">Next action</div><p class="card-next">Confirm retry policy before continuing.</p><div class="card-label">Blocker / approval gate</div><p class="card-blocker">Awaiting approval of revised timeout and retry limits.</p><div class="card-metric">Elapsed 1h 10m</div><div class="card-metric">Provider runs · 16.4M tok · 20m 24s</div><div class="board-card-actions" aria-hidden="true"><span class="mini-action">Inspect</span><span class="mini-action">Move to To Do</span><span class="mini-action">Cancel</span></div></div>
+        </div>
+        <div class="board-lane" data-lane="done"><div class="board-lane-header">Done <span class="lane-count">2</span><span class="archived-label">Archived (3)</span></div>
+          <div class="board-card"><div class="board-card-top"><span class="task-no">Task #137</span><span class="card-badge">Verified complete</span></div><strong>[P2] Fix empty results handling</strong><div class="card-metric">Elapsed 11h 29m</div><div class="card-metric">Provider runs · 2.7M tok · 5m 22s</div><div class="board-card-actions" aria-hidden="true"><span class="mini-action">Inspect</span><span class="mini-action">Reopen</span><span class="mini-action">Archive</span></div></div>
+          <div class="board-card"><div class="board-card-top"><span class="task-no">Task #148</span><span class="card-badge">Verified complete</span></div><strong>[P3] Normalize notification labels</strong><div class="card-metric">Elapsed 2m 25s</div><div class="card-metric">Provider runs · 1.0M tok · 2m 23s</div><div class="board-card-actions" aria-hidden="true"><span class="mini-action">Inspect</span><span class="mini-action">Reopen</span><span class="mini-action">Archive</span></div></div>
+        </div>
+      </div></div>
+      <div class="board-demo-caption">Illustrative example data</div>
+      </div></figure>
+      <figure><h3>Observability:</h3><p>Monitor token consumption by model and role, cache utilization, and remaining provider allowances. Inspect individual tasks for detailed execution history, review outcomes, and resource breakdowns.</p><img loading="lazy" src="images/atlas-observability.webp" alt="Harmony Observability showing illustrative provider allowance and per-task usage for task 150"><figcaption>Illustrative example data.</figcaption></figure>
+    </section>
+    <section class="install" id="get-started" aria-labelledby="install-heading">
+      <h2 id="install-heading">Get started</h2>
+      <p>Paste this prompt into Claude Code or Codex on your local computer.</p>
+      <div class="prompt"><pre id="install-prompt">Install Harmony using the instructions at https://norman8823.github.io/nl-harmony/install/0.1.1rc3.md. Ask before making changes, verify installation, and open Harmony Companion.</pre><button id="copy" type="button">Copy prompt</button></div>
+      <p id="copy-result" class="small" role="status" aria-live="polite"></p>
+      <p class="small">macOS / Linux · Python 3.11+ · Authenticated coding CLIs</p>
+      <a href="install/0.1.1rc3.md">Installation guide / manual setup</a> · <a href="https://github.com/norman8823/nl-harmony/releases/tag/v0.1.1rc3">Download release</a>
+    </section>
+    <section class="section feedback-section" aria-labelledby="feedback-heading">
+      <p id="feedback-heading">Suggestions or issues? We'd love to hear from you.</p>
+      <button type="button" id="feedback-open">Give feedback</button>
+    </section>
+  </main>
+  <dialog id="feedback-dialog" aria-labelledby="feedback-title">
+    <div class="feedback-dialog-head"><h2 id="feedback-title">Give feedback</h2><button type="button" id="feedback-close" aria-label="Close feedback form">×</button></div>
+    <form id="feedback-form" action="https://formspree.io/f/xyewrwkp" method="POST">
+      <label for="feedback-type">Feedback type</label>
+      <select id="feedback-type" name="type" required><option value="Suggestion">Suggestion</option><option value="Bug">Bug</option><option value="General feedback">General feedback</option></select>
+      <label for="feedback-message">Message</label>
+      <textarea id="feedback-message" name="message" rows="5" maxlength="5000" required placeholder="Tell us what you think"></textarea>
+      <label for="feedback-email">Email (optional)</label>
+      <input type="email" id="feedback-email" name="email" autocomplete="email" maxlength="254" placeholder="If you'd like a reply">
+      <div hidden><input name="_gotcha" tabindex="-1" autocomplete="off"></div>
+      <p class="feedback-note">Feedback is submitted through Formspree. Please don't include credentials or sensitive project information.</p>
+      <button type="submit" id="feedback-submit">Submit feedback</button>
+      <p id="feedback-status" role="status" aria-live="polite"></p>
+    </form>
+  </dialog>
+  <footer>Harmony by NL Intelligence · <span style="font-size:12px;color:var(--muted)">v0.1.1rc3</span> · <a href="https://github.com/norman8823/nl-harmony/blob/main/LICENSE">MIT License</a> · <a href="https://github.com/norman8823/nl-harmony/issues">Issues</a></footer>
+  <script>
+    document.getElementById('copy').addEventListener('click', async () => {
+      const result = document.getElementById('copy-result');
+      try { await navigator.clipboard.writeText(document.getElementById('install-prompt').textContent); result.textContent = 'Copied. Paste it into your coding agent.'; }
+      catch { result.textContent = 'Select and copy the prompt manually.'; }
+    });
+
+    const stages = [
+      ['plan', 'Define the task and its acceptance criteria.'],
+      ['approve', 'The user approves the execution scope and limits.'],
+      ['implement', 'Claude implements the task and runs targeted tests.'],
+      ['review', 'Codex independently reviews the result and identifies a finding.'],
+      ['implement', 'Claude addresses the specific review finding.'],
+      ['review', 'Codex reviews the correction and verifies the result.'],
+      ['done', 'Required checks pass. The task is verified complete.']
+    ];
+    let stageIndex = -1, timer = null;
+    const toggle = document.getElementById('workflow-toggle');
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const workflow = document.querySelector('.workflow');
+    const cards = [...document.querySelectorAll('.step')];
+    const correction = document.getElementById('correction');
+    function renderStage() {
+      const [stage, text] = stages[stageIndex] || ['', ''];
+      const revealedCount = [1,2,3,4,4,4,5][stageIndex] || 0;
+      cards.forEach((el, i) => {
+        el.classList.toggle('revealed', i < revealedCount);
+        el.classList.toggle('connected', i < revealedCount - 1);
+      });
+      correction.classList.toggle('revealed', stageIndex >= 4);
+      document.getElementById('workflow-status').textContent = text;
+    }
+    function scheduleNext() {
+      const delay = stageIndex === stages.length - 1 ? 5500 : stageIndex === -1 ? 800 : 1550;
+      timer = window.setTimeout(() => {
+        stageIndex = stageIndex === stages.length - 1 ? -1 : stageIndex + 1;
+        renderStage();
+        scheduleNext();
+      }, delay);
+    }
+    function play() {
+      if (timer !== null) return;
+      workflow.classList.add('animating');
+      renderStage();
+      scheduleNext();
+      toggle.textContent = 'Pause animation';
+    }
+    function pause() {
+      window.clearTimeout(timer); timer = null; toggle.textContent = 'Play animation';
+    }
+    toggle.addEventListener('click', () => timer === null ? play() : pause());
+    if (reduced.matches) { stageIndex = stages.length - 1; renderStage(); pause(); } else { play(); }
+    reduced.addEventListener('change', e => { if (e.matches) pause(); });
+
+    const atlas = document.getElementById('atlas-board');
+    const movingTask = document.getElementById('atlas-moving-task');
+    const atlasState = document.getElementById('atlas-task-state');
+    const boardToggle = document.getElementById('board-toggle');
+    const atlasStages = [
+      ['todo','Queued',2200],
+      ['progress','Implementation and review',3000],
+      ['done','Verified complete',5000]
+    ];
+    let atlasIndex = 0, atlasTimer = null, atlasPaused = false, atlasVisible = !('IntersectionObserver' in window);
+    function moveAtlasTask(animate) {
+      const [lane, state] = atlasStages[atlasIndex];
+      const oldRect = movingTask.getBoundingClientRect();
+      atlas.querySelector('[data-lane="' + lane + '"]').appendChild(movingTask);
+      atlasState.textContent = state;
+      const details = document.getElementById('atlas-task-details');
+      const controls = document.getElementById('atlas-task-actions');
+      if (lane === 'todo') {
+        details.innerHTML = '<p>Validate keyboard navigation and accessibility labels.</p>';
+        controls.innerHTML = "<div class=\"board-card-actions\" aria-hidden=\"true\"><span class=\"mini-action\">Start</span><span class=\"mini-action\">Queue</span><span class=\"mini-action\">Inspect</span><span class=\"mini-action\">Cancel</span></div>";
+      } else if (lane === 'progress') {
+        details.innerHTML = '<div class="card-label">Next action</div><p class="card-next">Run independent review against acceptance criteria.</p><div class="card-metric">Elapsed 8m 52s</div><div class="card-metric">Provider runs · 3.1M tok</div>';
+        controls.innerHTML = "<div class=\"board-card-actions\" aria-hidden=\"true\"><span class=\"mini-action\">Inspect</span><span class=\"mini-action\">Cancel</span></div>";
+      } else {
+        details.innerHTML = '<div class="card-metric">Elapsed 1h 12m</div><div class="card-metric">Provider runs · 4.8M tok · 9m 54s</div>';
+        controls.innerHTML = "<div class=\"board-card-actions\" aria-hidden=\"true\"><span class=\"mini-action\">Inspect</span><span class=\"mini-action\">Reopen</span><span class=\"mini-action\">Archive</span></div>";
+      }
+      document.getElementById('board-latest').classList.toggle('visible', lane === 'done');
+      atlas.querySelectorAll('.board-lane').forEach(el => {
+        el.querySelector('.lane-count').textContent = el.querySelectorAll('.board-card').length;
+      });
+      const newRect = movingTask.getBoundingClientRect();
+      if (animate && !reduced.matches && typeof movingTask.animate === 'function') {
+        movingTask.getAnimations().forEach(a => a.cancel());
+        movingTask.animate([{transform: 'translate('+(oldRect.left-newRect.left)+'px,'+(oldRect.top-newRect.top)+'px)'},{transform:'translate(0,0)'}],{duration:650,easing:'cubic-bezier(.2,.7,.2,1)'});
+      }
+    }
+    function stopAtlas() { window.clearTimeout(atlasTimer); atlasTimer = null; }
+    function startAtlas() {
+      if (atlasTimer !== null || atlasPaused || !atlasVisible || reduced.matches) return;
+      atlasTimer = window.setTimeout(() => {
+        atlasTimer = null;
+        atlasIndex = (atlasIndex + 1) % atlasStages.length;
+        moveAtlasTask(atlasIndex !== 0);
+        startAtlas();
+      },atlasStages[atlasIndex][2]);
+    }
+    boardToggle.addEventListener('click', () => {
+      atlasPaused = !atlasPaused;
+      boardToggle.textContent = atlasPaused ? 'Play animation' : 'Pause animation';
+      if (atlasPaused) stopAtlas(); else startAtlas();
+    });
+    if (reduced.matches) { atlasIndex = 2; moveAtlasTask(false); boardToggle.hidden = true; }
+    else if ('IntersectionObserver' in window) {
+      new IntersectionObserver(entries => {
+        atlasVisible = entries[0].isIntersecting;
+        if (atlasVisible) startAtlas(); else stopAtlas();
+      },{threshold:.15}).observe(atlas);
+    } else startAtlas();
+    reduced.addEventListener('change', e => { if(e.matches){ stopAtlas(); atlasIndex=2; moveAtlasTask(false); boardToggle.hidden=true; } else { boardToggle.hidden=false; startAtlas(); } });
+
+    const feedbackDialog = document.getElementById('feedback-dialog');
+    const feedbackForm = document.getElementById('feedback-form');
+    const feedbackSubmit = document.getElementById('feedback-submit');
+    const feedbackStatus = document.getElementById('feedback-status');
+    document.getElementById('feedback-open').addEventListener('click', () => feedbackDialog.showModal());
+    document.getElementById('feedback-close').addEventListener('click', () => feedbackDialog.close());
+    feedbackForm.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (feedbackSubmit.disabled) return;
+      feedbackSubmit.disabled = true;
+      feedbackStatus.textContent = 'Sending feedback…';
+      try {
+        const data = new FormData(feedbackForm);
+        if (!String(data.get('message') || '').trim()) { feedbackStatus.textContent = 'Please enter a message.'; return; }
+        if (!String(data.get('email') || '').trim()) data.delete('email');
+        const response = await fetch(feedbackForm.action, {method:'POST',headers:{Accept:'application/json'},body:data});
+        if (!response.ok) throw new Error('Submission failed');
+        feedbackForm.reset();
+        feedbackStatus.textContent = 'Thank you for your feedback.';
+      } catch {
+        feedbackStatus.textContent = 'Unable to send feedback. Please try again.';
+      } finally { feedbackSubmit.disabled = false; }
+    });
+  </script>
+</body>
+</html>
