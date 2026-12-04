@@ -17,10 +17,10 @@ Requires macOS or Linux, Python 3.11+, Git, and at least one installed and authe
 Paste into Claude Code or Codex:
 
 ```text
-Install Harmony using the instructions at https://norman8823.github.io/nl-harmony/install/0.1.1rc3.md. Ask before making changes, verify installation, and return the local Harmony Companion URL.
+Install Harmony using the instructions at https://norman8823.github.io/nl-harmony/install/current.md. Ask before making changes, verify installation, and return the local Harmony Companion URL.
 ```
 
-The [versioned installation guide](docs/install/0.1.1rc3.md) also includes manual commands and wheel checksum verification.
+The [installation guide](https://norman8823.github.io/nl-harmony/install/current.md) also includes manual commands and wheel checksum verification.
 
 ### Work from any repository
 
