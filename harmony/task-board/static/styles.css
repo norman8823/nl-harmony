@@ -780,3 +780,6 @@ body.tour-active .tour-demo-heading > span { color: #b7cceb; }
   overflow-wrap: anywhere;
 }
 .execution-confirmation::backdrop { background: rgb(0 0 0 / 40%); }
+/* Exact correction terms stay readable beside the decision controls. */
+.correction-scope { white-space: pre-wrap; overflow-wrap: anywhere; }
+.correction-input { display: block; width: 100%; box-sizing: border-box; }

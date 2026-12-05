@@ -1311,6 +1311,7 @@ class Handler(BaseHTTPRequestHandler):
                     task_id, request_id=payload.get("request_id"), action=payload.get("action"),
                     gate=payload.get("gate_id"), binding=payload.get("binding"),
                     decision=payload.get("decision"), note=payload.get("note"),
+                    expected_revision=payload.get("expected_revision"),
                     local_checkpoint=payload.get("local_checkpoint"), **common)
         except store.StoreError as exc:
             self._error(exc.code, exc.message)
@@ -1435,6 +1436,14 @@ class Handler(BaseHTTPRequestHandler):
         outcome["execution"] = task_execution.execution_view(
             self.board.workflow, self.server.execution_runs_dir, outcome["task_id"],  # type: ignore[attr-defined]
             live=self._live()) if "task_id" in outcome else None
+        if outcome.get("dispatch"):
+            from harmony import task_continuation
+            active = task_execution.Ledger(self.board.workflow, outcome["task_id"]).load().get("active") or {}
+            terms = task_continuation.launched_terms(self.board.read_ticket(outcome["task_id"]), active)
+            if (terms or {}).get("kind") == task_continuation.RETURN_FOR_CORRECTIONS and active.get("state") == "dispatch_pending" and active.get("reason"):
+                outcome.update(dispatch=False, outcome="not_admitted",
+                    message="Correction authorized, but not started: " + active["reason"]
+                    + " Review the hold in Inspect; use the existing Continue action when ready. Global dispatch remains unchanged.")
         return outcome
 
     def _live(self) -> list:
@@ -1736,12 +1745,23 @@ class Handler(BaseHTTPRequestHandler):
         """Asks to return a passed workflow, which stays as it is until a human approves. Only a repeat after that
         approval can start anything: it finishes that same approved activation."""
         from harmony import task_continuation
-        fields = ("request_id", "expected_revision", "remaining_scope", "evidence", "validation")
+        fields = ("request_id", "expected_revision", "remaining_scope", "evidence", "validation", "expected_settings_sha")
         try:
             payload = self._body()
             store._refuse_fields(payload, fields)
-            if set(payload) != set(fields):
-                raise store.StoreError("a return for corrections requires " + ", ".join(fields))
+            required = ("request_id", "expected_revision", "remaining_scope")
+            if not set(required).issubset(payload):
+                raise store.StoreError("a return for corrections requires " + ", ".join(required))
+            # Inspect reuses the task's effective checks and passed-review evidence.
+            # Explicit API callers may still supply their existing full payload.
+            board, config = task_projects.context(self.board, self.server.execution_config(), task_id)
+            if "validation" not in payload:
+                payload["validation"] = task_continuation.offered_validation(config, board.read_ticket(task_id))
+            if "evidence" not in payload:
+                graph, _ = board.graph(task_id)
+                reviews = [n for n in (graph or {}).get("nodes", [])
+                           if n["type"] == "review" and n["state"] == "completed"]
+                payload["evidence"] = list((reviews[-1] if reviews else {}).get("evidence_refs") or [])
             payload["scope"] = payload.pop("remaining_scope")
             live = self._live()
             self._reconcile(task_id, live)
@@ -2426,8 +2446,29 @@ class Handler(BaseHTTPRequestHandler):
         scoped = scoped or self.board
         execution = task_execution.execution_view(self.board.workflow, execution_runs, card["id"], live=execution_live,
                                                   board=scoped, ledger=ledger if not ledger.get('unreadable') else None)
-        if not read_only:
+        from harmony import task_continuation
+        terms = task_continuation.launched_terms(scoped.read_ticket(card["id"]), ledger.get("active"))
+        returned = (terms or {}).get("kind") == task_continuation.RETURN_FOR_CORRECTIONS
+        if not read_only or returned:
             card = self._reconcile_final_review(card, execution)
+        if returned:
+            card["correction_result"] = True
+        # Read-only terms for the final-review editor. No offer or consent is
+        # recorded until Send; the request checks this settings digest under lock.
+        if (card.get("final_review") or {}).get("state") in ("pending", "changes_requested", "ready"):
+            try:
+                ticket = scoped.read_ticket(card["id"])
+                graph, _ = scoped.graph(card["id"])
+                task_continuation._eligible_return(scoped, card["id"], ticket, ledger, graph)
+                base = {k: v for k, v in ticket.items() if k not in ("execution_continuation", "execution_adoption")}
+                _, config = task_projects.context(self.board, self.server.execution_config(), card["id"])
+                settings, problems = task_execution.effective_settings(config, base)
+                if not problems:
+                    card["correction"] = {"settings_sha": task_execution.settings_digest(settings),
+                        "offer": task_execution.execution_offer(base, settings,
+                            task_execution.execution_digest(base, settings), scoped.project_root)}
+            except store.StoreError:
+                pass  # manual/legacy workflows keep their existing feedback controls
         summary = card_run_summary(card, runs_dir, record_reader, snapshot=snapshot)
         card["observability"] = completed_card_metrics(card, runs_dir, live, summary=summary)
         card["elapsed"] = card_elapsed(card, ledger, summary, live)

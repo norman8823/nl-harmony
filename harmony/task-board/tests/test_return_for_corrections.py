@@ -1,10 +1,13 @@
 """Returning a passed, unaccepted workflow for corrections; providers are simulated."""
 import copy
 import json
+import subprocess
+import unittest
 from unittest import mock
 
 from test_task_kickoff import WorkerFixture, default_reply, recorder_alive, running_record, store, te, todo_ticket
 from harmony import task_branches, task_queue
+from test_companion_ui import CHROME, run_browser
 
 
 class Passed(WorkerFixture):
@@ -158,6 +161,140 @@ class Requesting(Passed):
         running_record(self.runs, 5, "5-writer-elsewhere", host="another-host")
         self.assertEqual(self.offer()[0], 409)
         self.assert_nothing_changed()
+
+
+class SavedFeedback(Passed):
+    """A decided final review is distinct from the undecided alternative above."""
+    feedback = "Reject unsupported input. Preserve existing tests. Add both boundary regressions and verify the documented behavior."
+
+    def setUp(self):
+        super().setUp()
+        self.final = self.completion()[0]
+        self.assertEqual(self.decide(self.final, "request_changes", note=self.feedback)[0], 200)
+        self.saved = copy.deepcopy(self.ticket(5))
+        self.board()  # reload keeps the decided request and starts nothing
+
+    def prepare(self, **extra):
+        return self.call("POST", "/api/tasks/5/return-for-corrections", {
+            "request_id": "saved-feedback-return", "expected_revision": self.saved["board"]["revision"],
+            "remaining_scope": self.feedback, **extra})
+
+    def test_saved_feedback_uses_existing_checks_and_evidence_without_dispatch(self):
+        status, result = self.prepare()
+        self.assertEqual(status, 200, result)
+        terms = result["approval_request"]["execution_offer"]["continuation"]
+        self.assertEqual(terms["scope"], self.feedback)
+        self.assertEqual(terms["validation"], self.httpd.execution_config()["validation"])
+        self.assertEqual(set(terms["evidence"]), set(self.final["evidence"]))
+        self.assertEqual(self.prepare()[1]["approval_request"]["id"], result["approval_request"]["id"])
+        self.assertEqual(self.completion("changes_requested")[0]["decision"],
+                         self.saved["approval_requests"][-1]["decision"])
+        self.assert_nothing_changed()
+
+    def test_edited_scope_reaches_new_writer_and_review_and_needs_fresh_acceptance(self):
+        scope = self.feedback + " Limit edits to the affected module."
+        request = self.prepare(remaining_scope=scope)[1]["approval_request"]
+        self.assertEqual(self.decide(request)[0], 200)
+        self.assertEqual(self.decide(request)[0], 200)
+        self.assert_returned_once()
+        invoke, calls = self.genuine()
+        self.assertEqual(self.work(invoke, workflow_id="5-w2"), "awaiting_gate")
+        self.assertEqual([c["role"] for c in calls], ["writer", "reviewer"])
+        self.assertTrue(all(scope in c["prompt"] for c in calls))
+        self.assertEqual(self.completion("changes_requested")[0]["decision"],
+                         self.saved["approval_requests"][-1]["decision"])
+        self.board()
+        self.assertNotEqual(self.ticket(5)["status"], "DONE")
+        self.assertEqual(self.decide(self.completion()[0])[0], 200)
+        self.assertEqual(self.ticket(5)["status"], "DONE")
+
+    def test_failed_validation_never_reaches_review_or_acceptance(self):
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        (self.repo / "tests").mkdir(exist_ok=True)
+        self.configure({"execution": {"version": 1, "correction_ceiling": 0, "budget": {"max_minutes": 20}}})
+        request = self.prepare()[1]["approval_request"]
+        self.decide(request)
+        invoke, calls = self.genuine()
+        # The same approved suite now fails after the correction; no profile waiver.
+        (self.repo / "tests/test_widget.py").write_text("import unittest\nclass Check(unittest.TestCase):\n def test_failure(self): self.fail('regression')\n")
+        self.assertEqual(self.work(invoke, workflow_id="5-w2"), "review_failed")
+        self.assertNotIn("reviewer", [c["role"] for c in calls])
+        self.board()
+        self.assertEqual(self.completion(), [])
+        self.assertNotEqual(self.ticket(5)["status"], "DONE")
+
+    def test_failed_review_leaves_saved_decision_and_task_unaccepted(self):
+        self.decide(self.prepare()[1]["approval_request"])
+        invoke, _ = self.genuine(default_reply("fail"))
+        self.assertEqual(self.work(invoke, workflow_id="5-w2"), "review_failed")
+        self.board()
+        self.assertEqual(self.completion(), [])
+        self.assertNotEqual(self.ticket(5)["status"], "DONE")
+        self.assertEqual(self.completion("changes_requested")[0]["decision"],
+                         self.saved["approval_requests"][-1]["decision"])
+
+    def test_displayed_settings_and_task_revision_must_still_match(self):
+        card = self.call("GET", "/api/board/5")[1]["card"]
+        terms = card["correction"]
+        self.assertEqual(self.prepare(expected_settings_sha="stale")[0], 409)
+        self.assert_nothing_changed()
+        request = self.prepare(expected_settings_sha=terms["settings_sha"])[1]["approval_request"]
+        self.assertEqual(self.decide(request, expected_revision=self.saved["board"]["revision"])[0], 409)
+        self.assertEqual(len(self.launches), 1)
+        revision = self.ticket(5)["board"]["revision"]
+        self.assertEqual(self.decide(request, expected_revision=revision)[0], 200)
+        self.assertEqual(self.decide(request, expected_revision=revision)[0], 200)
+        self.assert_returned_once()
+
+    def test_inspect_poll_prepares_corrected_final_review_but_not_manual_gate(self):
+        request = self.prepare()[1]["approval_request"]
+        self.decide(request)
+        invoke, _ = self.genuine()
+        self.assertEqual(self.work(invoke, workflow_id="5-w2"), "awaiting_gate")
+        card = self.call("GET", "/api/board/5")[1]["card"]
+        self.assertTrue(card["correction_result"])
+        self.assertEqual(card["final_review"]["state"], "pending")
+        self.assertNotEqual(self.ticket(5)["status"], "DONE")
+        revision = self.ticket(5)["board"]["revision"]
+        self.call("GET", "/api/board/5")
+        self.assertEqual(self.ticket(5)["board"]["revision"], revision)
+
+    def test_paused_dispatch_does_not_claim_it_is_queued(self):
+        request = self.prepare()[1]["approval_request"]
+        from harmony import project_settings
+        board = self.board_obj()
+        project_settings.update(board, str(self.repo), mode="managed", paused=True,
+                                expected_revision=project_settings.load(board)["revision"])
+        stopped = project_settings.preference(board, self.repo)
+        status, result = self.decide(request)
+        self.assertEqual(status, 200, result)
+        self.assertFalse(result["kickoff"]["dispatch"])
+        self.assertNotIn("queued", result["kickoff"]["message"].lower())
+        self.assertIn("not started", result["kickoff"]["message"])
+        self.assertEqual(len(self.launches), 1)
+        self.assertFalse(task_queue.contains(self.board_obj(), 5))
+        self.assertEqual(project_settings.preference(board, self.repo), stopped)
+
+    @unittest.skipUnless(CHROME, "headless Chrome unavailable")
+    def test_inspect_send_uses_full_edited_scope_and_opening_starts_nothing(self):
+        for path, body in (("/api/tour", {"status": "skipped"}), ("/api/setup", {"dismissed": True})):
+            self.call("POST", path, body)
+        edited = self.feedback + " Preserve compatibility. " * 30 + "TAIL: verify both boundaries."
+        run_browser(self, origin=f"http://127.0.0.1:{self.port}", steps=[
+            {"viewport": {"width": 1440, "height": 1000}},
+            {"goto": "#inspect/5"}, {"waitFor": "document.querySelector('.send-correction')"},
+            {"eval": "if(document.querySelector('.correction-input').value !== " + json.dumps(self.feedback)
+                     + ") throw Error('saved feedback was shortened')"},
+            {"eval": "const a=document.querySelector('.correction-input'); a.value=" + json.dumps(edited)
+                     + "; a.dispatchEvent(new Event('input',{bubbles:true}))"},
+            {"click": ".send-correction"},
+            {"waitFor": "!document.querySelector('.send-correction')"},
+            {"waitFor": "document.body.innerText.includes('Correction authorized')"},
+        ])
+        request = next(r for r in self.ticket(5)["approval_requests"]
+                       if r["action"] == "task_execute" and r["state"] == "approved")
+        self.assertEqual(request["execution_offer"]["continuation"]["scope"], edited.strip())
+        self.assert_returned_once()
 
 
 class AlternativeBindings(Passed):

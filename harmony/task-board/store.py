@@ -3134,7 +3134,7 @@ class Board:
 
     def decide(self, task_id: object, *, request_id: object, action: object, gate: object, binding: object,
                decision: object, actor: str, now: str, via: str, note: object = None,
-               local_checkpoint: object = None) -> dict:
+               local_checkpoint: object = None, expected_revision: object = None) -> dict:
         """Approve, Request Changes or Defer one pending request, exactly as it was bound.
 
         Every check -- the request exists on this task, is pending, names the
@@ -3189,6 +3189,9 @@ class Board:
             history = self._audit(task_id, ticket)
             board = _normalise_board(ticket.get("board"), ticket)
             request = self._match_request(task_id, requests, request_id, action, gate)
+            if expected_revision is not None and (type(expected_revision) is not int
+                                                  or expected_revision != board["revision"]):
+                raise StaleEdit(task_id, expected_revision, board["revision"])
             if local_checkpoint:
                 option = _dict(_dict(request.get("execution_offer")).get("checkpoint_option"))
                 if (option.get("kind") != "reviewed-local/v1" or option.get("task_id") != task_id

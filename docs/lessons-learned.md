@@ -365,6 +365,37 @@ Status: confirmed.
   the gap. An extra provenance harness then failed two subprocess tests because
   its in-process import path was not inherited as PYTHONPATH by child processes.
 - Local delivery recurrence (#233/#212, 2026-11-26): The original checkout had pre-existing edits, the completed ledger dropped its recovered base, and Vite returned HTML at the runtime-report URL. A base alone could not identify reviewed bytes. The first successful probe missed the history transition. Bound the corroborated reflog/recorder base to the reviewed fingerprint, preserved it through completion, and rechecked the built assets and both Chrome widths through installed Companion. The report belongs to the reviewed preview launcher. A plain dev-server restart requires fresh verification. Evidence: `.workflow/executions/212/212-w1.served.json`.
+- Publication recurrence (#242, 2026-12-04): rc3 passed all artifact
+  and runtime gates, but the cutter's Git tree omitted the Pages landing
+  page, prior installation guides, and the new guide referenced by README.
+  Primary evaluation, contributing orchestrator (public projection).
+  The runtime gates did not check Pages source against the prior public tree
+  or resolve release-facing install links. Public publication should keep
+  supported install paths working and retain prior guides. Inspect the candidate
+  diff against the deployed Pages branch before advancing it, and verify links
+  from the public release and public README. The approved commit and wheel were
+  published as a prerelease via their exact tag. Anonymous downloads, hashes,
+  fresh install, and in-place upgrade passed using release-body instructions.
+  Public main continued to serve the existing site until the follow-up was
+  approved. The Pages-only follow-up at `cb1d521` restored the prior site and
+  guides and published the rc3 guide. Anonymous requests confirmed the new
+  links and byte-identical older guides and release assets.
+  Evidence: `.workflow/evidence/task-242/public-candidate/publication.md`.
+  Prevention implemented in #243: the cutter retains public Pages files and
+  every version guide. Post-publication tooling validates the explicit tag
+  and public wheel against the approved checksum before advancing the
+  permanent guide and homepage version. The closeout checks the served guide,
+  README and copyable prompt. The first #243 deployment broke the primary
+  install journey by navigating straight to raw Markdown. The copy handler
+  passed when tested in isolation, but the browser never reached the prompt
+  from the main action. The corrected homepage and closeout verify the user
+  path from the primary button to the visible prompt. An early anchor check
+  also passed by URL while the prompt was below the viewport. The lazy
+  screenshot lacked reserved dimensions; adding them allowed the final
+  read-first layout to retain the prompt after the walkthrough and pass the
+  live viewport and copy checks. Manual setup is a text link at the prompt;
+  the hero's GitHub link points to the repository homepage. See
+  `.workflow/evidence/task-243/result.md`.
 - Failed invariant: Release claims must bind to exported bytes and actual import
   origins for every process, including commands launched from unrelated directories.
 - Detection gap: Private-source success did not cover template substitution;
@@ -427,6 +458,14 @@ Status: confirmed.
   mismatch noted in LL-0004. Evidence: `.workflow/evidence/task-189/readme-parity/`
   and `.workflow/evidence/task-195/repair/REPORT.md` plus
   `.workflow/evidence/task-195/smoke2-execution/REPORT.md`.
+
+- Recurrence, #244, 2026-12-05: the frozen-runtime activation helper refused the
+  live direct-checkout launch before signalling it. The old launch-shape guidance
+  did not cover this runtime. A task-local cutover verified PID/argv/cwd, API
+  identity, served bytes, idle workers and paused dispatch, then reused guarded
+  stop/start into the frozen updated package. No product guard was weakened.
+  Evidence: `.workflow/evidence/task-244/restart-checkout.log`; pause and served
+  identity verified in `after-restart.json` there.
 
 ### LL-0006 — Preparing a pending choice must not mutate competing approval authority
 Task/date: #189, 2026-11-16; recorded 2026-11-17; first-run setup recurrence, 2026-11-20.
@@ -702,6 +741,15 @@ Status: confirmed for the cleanup-ordering defect.
 - Related lessons / recurrence history: LL-0004 distinguishes current verified
   evidence from reported or historical outcomes. No universal browser rule is
   inferred beyond this owned-process/profile lifecycle.
+- Recurrence, #244, 2026-12-05: the first correction UI driver again waited for
+  final Approve without preparing the fresh request; teardown surfaced only the
+  owned-Chrome close error. The existing #242 note was not consulted before that
+  driver was built. Explicit Offer final review, a reloaded decision panel and a
+  desktop viewport completed the journey. Earlier click attempts reported missing
+  or off-viewport controls; exact rendering-race attribution remains uncertain.
+  Evidence: `.workflow/evidence/task-244/updated-journey.log`,
+  `updated-journey-final.log` and passing `updated-journey-desktop.log`.
+  Preserve the first page error separately from teardown remains proposed.
 
 ### LL-0014 — Recognize stock wrapper upgrades in readiness
 Task/date: Harmony #221, observed on EXAMPLE #204, 2026-11-24.
@@ -915,6 +963,11 @@ Status: confirmed.
   Refused writes were refreshed before retry. Evidence:
   `.workflow/checkpoints/240.json`.
 
+- Recurrence, #244, 2026-12-05: a string `plan` again failed with HTTP 400;
+  forced read confirmed revision 1, then a list saved revision 2. The applicable
+  type lesson was not consulted before writing; the generic MCP schema remains
+  unchanged. Evidence: `.workflow/checkpoints/244.json`.
+
 ### LL-0021 — Recheck external blockers when resuming Track Only work
 Task/date: Harmony #226–228, 2026-11-25.
 Layer(s): primary orchestration (direct-agent handoff), contributing context.
@@ -1072,3 +1125,72 @@ Status: confirmed.
 - Correction and verification: Test-only corrections preserve word limits, raw-history exclusion, review PASS/scope limits and state-preservation checks. Runtime/wheel payload unchanged. All attempts and final B4 results retained separately.
 - Limits / unresolved questions: Missing historical links remain unavailable; no evidence is fabricated. Real-provider journeys are separate from these browser/activated stub-accounting checks.
 - Related lessons / recurrence history: LL-0025 separates portable qualification from live acceptance; LL-0023 requires end-to-end recovery proof.
+
+- Recurrence, #244, 2026-12-05: the first failing-validation regression inherited
+  a fixture without a budget/unattended collection policy, so a failing test file
+  alone did not exercise coordinator collection. Enabling a bounded budget made
+  real validation fail and kept the task unaccepted; permitted bounded correction
+  could still run, so the assertion checks no reviewer and no acceptance rather
+  than forbidding existing recovery. Earlier rendered-state guidance did not
+  establish that the fixture enabled the mechanism under test. Evidence:
+  `.workflow/evidence/task-244/return-regressions-verified.log` and
+  `return-regressions-pass.log`; no production validation policy changed.
+
+### LL-0028 — Saved final-review feedback needs a reachable correction action
+Task/date: Harmony #244, 2026-12-05.
+Layer(s): primary orchestrator (Companion UI); contributing evaluation.
+Status: confirmed.
+- What happened: Installed rc3 completed a disposable implementation, validation
+  and independent stub review. Request changes saved all 256 feedback characters.
+  After reload, Inspect offered only Offer review again, while the existing
+  return-for-corrections POST accepted that same state without dispatch.
+- Failed invariant: A saved request for corrections must expose preparation of
+  the existing bounded correction offer beside the feedback, before any launch.
+- Detection gap: Existing correction tests covered an undecided final approval;
+  API success did not prove a founder could reach it after recording a decision.
+- Prevention principle: Exercise persisted decision states from their visible UI
+  entry point. Reuse existing offers/guards; show complete proposed scope before
+  approval, independently of shortened summary text.
+- Correction and verification: Inspect now prefills an editable scope, derives
+  existing validation/review evidence, and exposes full scope above existing
+  approval controls. The rc3-saved task reached correction, fresh validation,
+  independent stub review and fresh human acceptance to DONE; two approval replays
+  dispatched nothing. Original graph and founder decision survived. Evidence:
+  `.workflow/evidence/task-244/rc3-endpoint.json`, `updated-terminal.json`,
+  `updated-journey-desktop.log` and `return-regressions-pass.log`.
+- Limits / unresolved questions: Providers simulated; no paid-provider or pilot
+  machine verification. Numeric example exists only in the disposable fixture.
+  Existing Inspect requires Offer final review after correction; board refresh
+  prepares it automatically. No release or permission policy was changed.
+- Related lessons / recurrence history: LL-0006 protects competing pending choices;
+  LL-0023 distinguishes preserved-state recovery from isolated component success;
+  LL-0013 records the browser-driver final-gate mistake.
+- Recurrence / follow-up (#244, 2026-12-05): Packaged baseline succeeded, but
+  required Prepare correction → Prepare correction offer → Approve & run →
+  reload → Offer final review → Approve. Reachability alone did not meet the
+  intended two-decision journey. The earlier prevention was insufficient because
+  it checked completion without evaluating the required human interactions.
+  Send now composes the existing offer/approval with exact scope, displayed
+  revision and settings checks; Inspect polling prepares only corrected managed
+  final reviews. This supersedes the preceding limitation about Offer final
+  review for that journey; unrelated/manual gates retain their behavior.
+- Additional observed failure: Paused correction correctly held dispatch, but
+  the response was inside collapsed history. Correction-send results now stay
+  visible in Inspect. A browser assertion catches the difference between a
+  correct response and visible actionable feedback. Repository pause, empty
+  queue and zero launches were verified together.
+- Input boundary finding: The pilot's 256 characters were saved intact, but
+  native Chrome insertion into rc3's maxlength field reduced a 1,066-character
+  synthetic note to 1,000 and lost its final instruction before saving. The
+  original API rejection claim applies to submitted payloads, not browser input.
+  The correction editor now retains over-limit text and refuses sending visibly;
+  whitespace normalization requires review before sending. Final installed-wheel
+  Chrome tests retained the whole over-limit insertion and carried an approved
+  990-character note, including its tail, into provider stdin unchanged.
+- Follow-up verification: Both wheel upgrades start from untouched rc3 snapshots
+  outside the source checkout. One correction and one fresh independent review,
+  preserved original graph/decision, stale refusal, pending-offer reload, duplicate
+  click/replay safety, automatic final approval and explicit acceptance passed.
+  Evidence: `.workflow/evidence/task-244/simplified/result.md`. Stub providers only;
+  paste uses native CDP text insertion, not the OS clipboard. No global resume,
+  new workflow state, release or permission policy change.

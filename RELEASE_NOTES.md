@@ -1,11 +1,13 @@
-# Harmony v0.1.1rc3
+# Harmony v0.1.1rc4
 
-Release candidate prepared for final publication approval; not yet tagged or published.
+Prerelease: final-review feedback can authorize a targeted correction on the same task.
 
-- Passing managed validation no longer rejects its own generated log as a checkout change in fresh Git repositories. Source files, tests, untracked project files and managed-check scripts remain covered.
-- Explicit Continue can revalidate a managed missing-evidence stop under its existing approval, preserving retry counters and stop history before independent review. Other blockers retain their resolution requirements.
-- Continue clears Investigating and displays held reasons in the visible Inspect panel.
-- Completed tasks no longer show resolved stops as current concerns; execution history is retained.
-- Queue approval review can refresh missing, stale or revoked approval after Stop.
+- In Inspect, Request changes opens an editable correction scope. Send to the configured implementer explicitly authorizes that work, followed by the existing validation and independent review.
+- Feedback already saved under rc3 appears prefilled; no new task or separate preparation step is needed. Original implementation, review verdict, founder decision and history remain intact.
+- After the corrected result passes validation and independent review, Inspect automatically shows Awaiting your approval. Acceptance remains a separate human decision.
+- Stale scope or terms require confirmation. Duplicate submissions reuse the existing approval. Paused dispatch stays paused and the visible response explains when authorized work has not started.
+- Oversized correction feedback stays visible and cannot be sent until shortened; pasting no longer silently discards its final instructions.
 
-Install the locally built `harmony_nlh-0.1.1rc3-py3-none-any.whl` in an isolated environment for verification. Release tagging, public installation links and publication remain separate steps.
+Verified with installed-wheel Chrome upgrade tests from saved rc3 state and stub providers. The pilot's existing task on macOS remains the real-provider acceptance check.
+
+Upgrade using the release wheel and SHA256SUMS. Restart the Companion with the same board project and reload Inspect; retain the existing task and its .workflow state.

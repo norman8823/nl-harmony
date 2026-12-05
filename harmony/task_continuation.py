@@ -247,7 +247,7 @@ def _replay_return(board, config, task_id, ledger, ls, known, request_id, *, act
 
 def request(board, config, task_id, *, request_id, expected_revision, scope, evidence, validation,
             actor, now, live=(), kind=None, probe=None, admit=None, reuse_implementation=False, runs_dir=None,
-            additional_budget=None, run_only=False):
+            additional_budget=None, run_only=False, expected_settings_sha=None):
     from harmony import task_projects
 
     board, config = task_projects.context(board, config, task_id)
@@ -280,7 +280,8 @@ def request(board, config, task_id, *, request_id, expected_revision, scope, evi
     fingerprint = te._digest(dict(expected_revision=expected_revision, scope=scope, evidence=refs, validation=validation,
                                   **({"kind": kind} if kind else {}),
                                   **({"reuse_implementation": True} if reuse_implementation else {}),
-                                  additional_budget=additional_budget, run_only=run_only))
+                                  additional_budget=additional_budget, run_only=run_only,
+                                  **({"expected_settings_sha": expected_settings_sha} if expected_settings_sha else {})))
     ls = te.Ledger(board.workflow, task_id)
     with te.store._Lock(board.lock_path), ls.locked():
         ledger = ls.load()
@@ -298,11 +299,13 @@ def request(board, config, task_id, *, request_id, expected_revision, scope, evi
             return {**copy.deepcopy(known["outcome"]), "dispatch": False, "replayed": True}
         with te._graphs(board).locked(str(task_id)):
             return _new_offer(board, config, task_id, ledger, ls, request_id, fingerprint, expected_revision, scope,
-                              refs, validation, actor, now, live, kind, reuse_implementation, runs_dir, additional_budget, run_only)
+                              refs, validation, actor, now, live, kind, reuse_implementation, runs_dir, additional_budget, run_only,
+                              expected_settings_sha)
 
 
 def _new_offer(board, config, task_id, ledger, ls, request_id, fingerprint, expected_revision, scope, refs, validation,
-               actor, now, live, kind, reuse_implementation=False, runs_dir=None, additional_budget=None, run_only=False):
+               actor, now, live, kind, reuse_implementation=False, runs_dir=None, additional_budget=None, run_only=False,
+               expected_settings_sha=None):
     """Record the pending decision, under the board, ledger and graph locks. Starts and clears nothing."""
     ticket = board.read_ticket(task_id)
     metadata = te.store._normalise_board(ticket.get("board"), ticket)
@@ -324,6 +327,8 @@ def _new_offer(board, config, task_id, ledger, ls, request_id, fingerprint, expe
         base.pop("execution_continuation", None)
         base.pop("execution_adoption", None)
         settings, problems = te.effective_settings(config, base)
+        if expected_settings_sha is not None and expected_settings_sha != te.settings_digest(settings):
+            raise te.ExecutionError("Correction terms changed. Review the updated terms before sending again.", code=409)
         if not additional_budget:
             problems += te.offer_problems(settings, None)
         if problems:

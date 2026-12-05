@@ -6,7 +6,7 @@
 
 Harmony adds a persistent task model and deterministic workflow coordination to native coding-agent CLIs. Developers can track ordinary interactive sessions or approve managed work that uses distinct implementation and independent review roles.
 
-[Product overview](https://norman8823.github.io/nl-harmony/) · [Release v0.1.1rc3](https://github.com/norman8823/nl-harmony/releases/tag/v0.1.1rc3) · [MIT License](LICENSE)
+[Product overview](https://norman8823.github.io/nl-harmony/) · [Release v0.1.1rc4](https://github.com/norman8823/nl-harmony/releases/tag/v0.1.1rc4) · [MIT License](LICENSE)
 
 ## Install and start
 

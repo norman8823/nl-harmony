@@ -4580,6 +4580,9 @@ function approvalBlock(card, requests = card.approvals || [], heading = "Approva
       return;
     }
     const prominent = controlsFirst && request.effective_state === "pending";
+    if (prominent && card.correction && request.execution_offer?.continuation?.kind === "return_for_corrections") {
+      item.append(correctionForm(card, request)); box.append(item); return;
+    }
     const supporting = prominent ? el("details", "approval-supporting") : item;
     if (prominent) {
       const execution = request.action === "task_execute";
@@ -4593,7 +4596,7 @@ function approvalBlock(card, requests = card.approvals || [], heading = "Approva
       // A request from Preparation is request-only: approving it never continues a Start.
       const requestOnly = execution && request.via === "preparation";
       item.append(el("strong", "approval-decision", request.action === "workflow_complete"
-        ? "Complete this workflow?" : combined ? (amendment.additional_budget.max_minutes ? "Approve scope and additional provider time?" : "Approve scope at the existing provider cap?") : savedScope ? "Authorize execution of the saved scope?"
+        ? (card.correction_result ? "Awaiting your approval" : "Complete this workflow?") : combined ? (amendment.additional_budget.max_minutes ? "Approve scope and additional provider time?" : "Approve scope at the existing provider cap?") : savedScope ? "Authorize execution of the saved scope?"
           : projectProfile ? "Use the updated project validation profile?"
           : amendment ? "Approve task-only validation exceptions?"
           : returned ? "Return this passed workflow for corrections?"
@@ -4602,6 +4605,10 @@ function approvalBlock(card, requests = card.approvals || [], heading = "Approva
           : requestOnly ? "Approve execution of this task?"
             : execution ? "Start this execution?" : request.action === "commit" ? "Approve local commit?" : "Approve " + request.action.replace(/_/g, " ") + "?"));
       item.append(el("p", "approval-summary", shortApprovalSummary(request.summary)));
+      if (returned) {
+        item.append(el("strong", null, "Correction scope to approve"),
+          el("p", "correction-scope", continuation.scope));
+      }
       if (onCard && request.execution_offer) {
         const offer = request.execution_offer;
         item.append(definitionList(offer.acceptance_criteria, "No criteria recorded"),
@@ -4841,12 +4848,16 @@ function finalReviewStatus(card, review) {
   const box = el("div", "final-review-status");
   box.dataset.state = review.state;
   box.append(el("p", null, review.next_action));
+  if (review.state === "changes_requested") {
+    const request = (card.approvals || []).find(r => r.id === review.request_id);
+    if (request?.decision?.note && card.correction) box.append(correctionForm(card, request));
+  }
   if (review.problems.length > 1) {
     const unmet = el("ul");
     review.problems.forEach((problem) => unmet.append(el("li", null, problem)));
     box.append(unmet);
   }
-  if (review.can_offer) {
+  if (review.can_offer && !(review.state === "changes_requested" && card.correction)) {
     const label = review.state === "ready" ? "Offer final review" : "Offer review again";
     const offer = el("button", "ghost small offer-review", label);
     offer.type = "button";
@@ -4865,6 +4876,78 @@ function finalReviewStatus(card, review) {
     box.append(verify);
   }
   return box;
+}
+
+const correctionDrafts = {};
+function correctionForm(card, request, cancel) {
+  const form = el("div", "correction-preparation");
+  const key = String(card.id);
+  const draft = correctionDrafts[key] ||= { text: request.execution_offer?.continuation?.scope || request.decision?.note || "" };
+  const terms = card.correction;
+  const offer = terms.offer;
+  const provider = name => ({ claude: "Claude", codex: "Codex" }[name] || name);
+  const writer = provider(offer.roles.writer.provider), reviewer = provider(offer.roles.reviewer.provider);
+  const label = el("label", null, "Correction scope (editable, at most " + FEEDBACK_LIMIT + " characters)");
+  const area = el("textarea", "prep-input correction-input");
+  area.rows = 6; area.value = draft.text; // no maxlength: pasting must never silently lose the tail
+  area.disabled = !!draft.busy;
+  area.addEventListener("input", () => { draft.text = area.value; });
+  label.append(area);
+  const error = el("p", "is-error", draft.error || ""); error.setAttribute("role", "alert");
+  const send = el("button", "small send-correction", "Send to " + writer + " for correction");
+  send.type = "button"; send.disabled = !!draft.busy;
+  send.addEventListener("click", async () => {
+    if (draft.busy) return;
+    const scope = area.value.trim();
+    if (!scope || scope.length > FEEDBACK_LIMIT) {
+      error.textContent = !scope ? "Enter the correction scope." : "Feedback exceeds " + FEEDBACK_LIMIT + " characters. Nothing was sent; shorten it without losing the required instructions.";
+      area.focus(); return;
+    }
+    if (scope !== area.value) {
+      area.value = draft.text = scope;
+      error.textContent = "Leading and trailing whitespace was removed. Review the exact scope, then send again.";
+      area.focus(); return;
+    }
+    draft.busy = true; send.disabled = true; area.disabled = true;
+    try {
+      let approval = (card.approvals || []).find(r => ["pending", "approved"].includes(r.effective_state)
+        && r.execution_offer?.continuation?.kind === "return_for_corrections"
+        && r.execution_offer.continuation.scope === scope
+        && r.execution_offer.continuation.base_settings_sha === terms.settings_sha);
+      let revision = card.board.revision;
+      if (!approval) {
+        const prepared = await api("/api/tasks/" + card.id + "/return-for-corrections", {
+          method: "POST", body: JSON.stringify({ request_id: "return-" + card.id + "-" + revision,
+            expected_revision: revision, remaining_scope: scope, expected_settings_sha: terms.settings_sha }),
+        });
+        approval = prepared.approval_request;
+        revision = approval.binding.task_revision;
+      }
+      const result = await api("/api/tasks/" + card.id + "/approval/decide", { method: "POST",
+        body: JSON.stringify({ request_id: approval.id, action: approval.action, gate_id: approval.gate_id,
+          binding: approval.binding_token, expected_revision: revision, decision: "approve" }) });
+      delete correctionDrafts[key];
+      approvalResult = { task: card.id, correction: true, ok: true, headline: "Correction authorized",
+        kickoffOutcome: result.kickoff?.outcome,
+        text: result.kickoff?.message || "Authorization recorded. Check the task's execution status before retrying." };
+    } catch (problem) {
+      draft.error = problem.message + " Review the current terms below before sending again. If the response was interrupted, the saved approval will be reused.";
+    } finally {
+      draft.busy = false;
+      if (document.activeElement?.blur) document.activeElement.blur();
+      await loadInspect();
+    }
+  });
+  const discard = el("button", "ghost small cancel-correction", "Cancel"); discard.type = "button";
+  discard.disabled = !!draft.busy;
+  discard.addEventListener("click", () => { delete correctionDrafts[key]; if (cancel) cancel(); else { area.value = request.decision?.note || request.execution_offer?.continuation?.scope || ""; draft.text = area.value; } });
+  form.append(label, el("p", "hint", writer + " will make only this correction. Required validation will run, then "
+    + reviewer + " will independently review it. You decide whether to accept the corrected result."),
+    definitionList(offer.validation?.commands || [], "No validation checks configured"),
+    managedRunDetails(offer, "correction-terms-" + card.id),
+    el("p", "hint", "Sending authorizes this scope with the displayed models, checks and existing limits. Existing permission checks still apply. Global dispatch is never resumed by this action."),
+    error, send, discard);
+  return form;
 }
 
 async function verifyServed(card, button) {
@@ -4947,6 +5030,9 @@ function pendingControls(card, request, key, { showDefer = true } = {}) {
 function feedbackForm(card, request, key, busy, opener) {
   const draft = approvalDrafts[key];
   if (!draft || !draft.open) return null;
+  if (request.action === "workflow_complete" && card.correction) {
+    return correctionForm(card, request, () => { delete approvalDrafts[key]; loadInspect(); });
+  }
   const form = el("div", "approval-feedback");
   const id = "feedback-" + request.id.replace(/[^A-Za-z0-9_-]/g, "_");
   const label = el("label", null, "What must change (required, at most " + FEEDBACK_LIMIT + " characters)");
@@ -5397,7 +5483,7 @@ function renderExecutionReport(report, view, card, {example = false} = {}) {
   if (environmentRecovery) section.append(cardOutcome(card));
   const concerns = reportConcerns(report, card);
   if (concerns) section.append(concerns);
-  if (!pending && authorization && !(approvalResult?.task === card?.id)) section.append(authorization);
+  if (!pending && authorization && (!(approvalResult?.task === card?.id) || approvalResult.correction)) section.append(authorization);
   if (card && !example) {
     // Preparation is the current work only before anything has run; afterwards its checklist is one click away.
     const open = !["DONE", "CANCELLED"].includes(card.status);
@@ -5501,7 +5587,7 @@ function renderExecutionReport(report, view, card, {example = false} = {}) {
   if (view) section.append(reportDetails("Telemetry, token breakdowns & run metadata", "telemetry", renderTaskObs(view)));
   if (card) {
     const ticketBody = ticketRecord(card);
-    if (!pending && approvalResult?.task === card.id && authorization) ticketBody.prepend(authorization);
+    if (!pending && approvalResult?.task === card.id && !approvalResult.correction && authorization) ticketBody.prepend(authorization);
     if (card.outcome && !environmentRecovery) ticketBody.prepend(cardOutcome(card));
     if (report.records?.ticket?.data) {
       const raw = el("div");
