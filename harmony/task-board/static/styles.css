@@ -401,6 +401,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .6); }
 .quota-action { margin: 4px 0 0; font-size: 12.5px; overflow-wrap: anywhere; }
 .quota-card[data-state="stale"] .big-number { color: var(--dim); }
 .quota-card[data-state="stale"] .meter-fill { opacity: .45; }
+#companion-build[data-state="warning"], #observability-health { color: var(--warn); }
 .meter { height: 6px; border-radius: 999px; background: #2a2a2d; overflow: hidden; margin: 2px 0 4px; }
 .meter-fill { display: block; height: 100%; border-radius: inherit; background: #8a8a90; }
 .quota-card[data-provider="codex"] .meter-fill { background: var(--codex); }

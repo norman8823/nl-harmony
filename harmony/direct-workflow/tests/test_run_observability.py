@@ -119,11 +119,11 @@ class InspectRun(unittest.TestCase):
 
     def test_raw_tokens_and_derived_are_separate(self):
         raw, derived = self.report["raw"], self.report["derived"]
-        self.assertEqual(raw["tokens"]["uncached_input"], 7)
-        self.assertEqual(raw["tokens"]["cache_creation_input"], 70)
-        self.assertEqual(raw["tokens"]["cached_input"], 700)
-        self.assertEqual(raw["tokens"]["output"], 77)
-        self.assertEqual(derived["processed_input_tokens"]["value"], 777)
+        self.assertEqual([raw["tokens"][name] for name in rec.USAGE_FIELDS], [2, 2, 2, 2])
+        check = raw["tokens"]["breakdown"]["reconciliation"]
+        self.assertEqual(check["state"], "mismatch")
+        self.assertEqual([check["result_usage"][name] for name in rec.USAGE_FIELDS], [7, 70, 700, 77])
+        self.assertEqual(derived["processed_input_tokens"]["value"], 6)
         self.assertEqual(derived["duration_ms"], {"value": 4321, "basis": "wall", "source": rec.SRC_WALL})
         self.assertEqual(raw["estimated_list_cost_usd"]["value"], 0.5)
         self.assertEqual(raw["estimated_list_cost_usd"]["method"], "fresh_session_total_matches_usage")

@@ -9,6 +9,7 @@ ephemeral loopback port; no live ticket or run record is read.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import html
 import http.client
 import json
@@ -88,9 +89,18 @@ class BoardFixture(unittest.TestCase):
         self.addCleanup(self.httpd.server_close)
         self.addCleanup(self.httpd.shutdown)
 
-    def request(self, method: str, path: str, body: dict | None = None):
+    def register_companion(self):
+        from harmony import codex_bridge
+        self.enterContext(mock.patch.object(codex_bridge, "registry_dir", return_value=self.tmp / "discovery" / "companions"))
+        return self.enterContext(codex_bridge.advertise(self.httpd, {
+            "root": self.repo, "workflow_dir": self.workflow, "config": None,
+        }))
+
+    def request(self, method: str, path: str, body: dict | None = None, *, credential="operator"):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         headers = {"Host": f"127.0.0.1:{self.port}", "Connection": "close"}
+        if credential:
+            headers["Authorization"] = "Bearer " + getattr(self.httpd, f"{credential}_token")
         payload = None
         if body is not None:
             payload = json.dumps(body).encode()
@@ -108,6 +118,39 @@ class BoardFixture(unittest.TestCase):
 
 
 class DirectClaudeTracking(BoardFixture):
+    def test_sensor_owns_interactive_usage_even_after_heartbeat_loss_and_task_switch(self):
+        from harmony import claude_sensor, project_settings
+
+        board = self.register_companion()
+        project_settings.update(self.httpd.board, str(self.repo), mode="track", paused=False,
+                                expected_revision=project_settings.load(self.httpd.board)["revision"])
+        sensor = mock.Mock()
+        self.httpd.claude_sensor = sensor
+        sensor.sample.return_value = {"state": "fresh", "value": {"event": "heartbeat"}}
+        sensor.turn_usage.return_value = [11, 22, 33, 44]
+        session = "10000000-0000-0000-0000-000000000001"
+        first = self.runs / f"claude-interactive-{session}.json"
+
+        def track(name, observed, **data):
+            status, body = self.request("POST", "/api/claude-tracking", {
+                "instance": board["instance"], "session": session, "cwd": str(self.repo),
+                "event": name, "observed": observed, **data}, credential="agent")
+            self.assertEqual(status, 200, body)
+
+        track("UserPromptSubmit", 100, select_task=2, usage=[100] * 4)
+        track("Stop", 200, usage=[500] * 4)
+        sensor.turn_usage.assert_called_once_with(session, 100, 200)
+        tokens = json.loads(first.read_bytes())["tokens"]
+        self.assertEqual(tokens["source"], claude_sensor.SOURCE)
+        self.assertEqual([tokens[f] for f in rec.USAGE_FIELDS], [11, 22, 33, 44])
+        sensor.sample.return_value = {"state": "absent", "value": None}
+        sensor.turn_usage.return_value = None
+        track("UserPromptSubmit", 300, select_task=4, usage=[500] * 4)
+        track("Stop", 400, usage=[800] * 4)
+        second = self.runs / f"claude-interactive-{session}-task-4.json"
+        self.assertNotIn("tokens", json.loads(second.read_bytes()))
+        self.assertEqual(json.loads(first.read_bytes())["tokens"], tokens)
+
     def test_user_hook_tracks_work_from_another_project(self):
         from harmony import claude_tracking, codex_bridge, task_queue
 
@@ -316,6 +359,19 @@ class CompletedCardLine(BoardFixture):
         self.assertEqual(before, (self.workflow / "onboarding.json").read_bytes())
 
 
+class CompanionAuthentication(BoardFixture):
+    def test_companion_requires_credentials_and_reserves_operator_routes(self):
+        self.assertEqual(self.request("GET", "/", credential=None)[0], 200)
+        for path in ("/api/board", "/api/runtime", "/api/harmony-connection", "/api/inspect/1/logs.zip"):
+            self.assertEqual(self.request("GET", path, credential=None)[0], 401)
+        self.assertEqual(self.request("GET", "/api/board", credential="agent")[0], 200)
+        for path in ("/api/tasks/1/approval/decide", "/api/tasks/1/budget/authorize",
+                     "/api/tasks/1/completion-policy", "/api/queue/decide", "/api/codex-tool-consent"):
+            self.assertEqual(self.request("POST", path, {"unused": True}, credential="agent")[0], 403)
+        for path in ("/api/inspect/1/logs.zip", "/api/inspect/1/logs.zip?include_evidence=1"):
+            self.assertEqual(self.request("GET", path, credential="agent")[0], 403)
+
+
 class SetupHelpPage(BoardFixture):
     def headers(self, method: str, path: str):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
@@ -421,7 +477,7 @@ def add_running_review(fixture: BoardFixture) -> None:
     (fixture.workflow / "graphs").mkdir()
     (fixture.workflow / "graphs" / "2.json").write_text(json.dumps(graph))
     telemetry = rec.Telemetry("codex")
-    telemetry.feed({"type": "item.started", "item": {"type": "command_execution"}}, "2026-10-01T00:05:00Z")
+    telemetry.feed({"type": "item.started", "item": {"type": "command_execution"}}, datetime.now(timezone.utc).isoformat())
     (fixture.runs / "2-review.json").write_text(json.dumps({
         "schema": rec.SCHEMA, "run_id": "2-review", "task_id": "2", "role": "reviewer", "provider": "codex",
         "status": "running", "started_at": "2026-10-01T00:04:00Z",
@@ -442,6 +498,79 @@ class CompanionObservability(BoardFixture):
         self.assertEqual(status, 200)
         return json.loads(data)
 
+    def test_partial_subagent_usage_is_visible_on_card_and_aggregate(self):
+        record = run_record("1", "partial-claude", 500)
+        result = {"type": "result", "usage": dict.fromkeys(rec.USAGE_FIELDS.values(), 500)}
+        record["tokens"] = rec.claude_tokens([{"type": "tool_progress", "parent_tool_use_id": "child"}, result], result)
+        (self.runs / "partial-claude.json").write_text(json.dumps(record))
+        view = next(row for row in self.observability()["tasks"] if row["task_id"] == "1")
+        summary = view["summary"]
+        self.assertIsNone(summary["tokens"]["output"])
+        self.assertEqual(summary["tokens"]["partial_subagent_runs"], 1)
+        groups = summary["attribution"]["by_provider_model"]
+        self.assertEqual(groups[0]["partial_subagent_runs"], 1)
+        self.assertIsNone(groups[0]["total"])
+        self.assertIn("1 run missing subagent usage", run_observability.card_metrics(summary)["line"])
+        self.assertIn("1 run missing subagent usage", run_observability.render_summary(summary))
+        status, data = self.request("GET", "/api/inspect/1")
+        self.assertEqual(status, 200)
+        report = json.loads(data)["report"]
+        self.assertIsNone(report["accounting"]["task_processed_tokens"])
+        self.assertEqual(report["accounting"]["partial_subagent_runs"], 1)
+        partial_cycle = next(c for c in report["cycles"] if c["metrics"]["partial_subagent_runs"])
+        self.assertIsNone(partial_cycle["metrics"]["processed_tokens"])
+
+    def test_startup_upgrades_retained_usage_once_and_preserves_reported_counters(self):
+        record = run_record("1", "retained-claude", 500)
+        session = record["session_id"]["value"]
+        path = self.runs / "retained-claude.json"
+        stream = path.with_suffix(".stream.jsonl")
+        record["stream_path"] = str(stream)
+        original = {field: record["tokens"][field] for field in rec.USAGE_FIELDS}
+        path.write_text(json.dumps(record))
+        path.chmod(0o600)
+        result = {"type": "result", "session_id": session,
+                  "usage": dict(zip(rec.USAGE_FIELDS.values(), original.values()))}
+        child = {"type": "tool_progress", "parent_tool_use_id": "child", "session_id": session}
+        stream.write_text("".join(json.dumps(row) + "\n" for row in (child, result)))
+        from harmony import claude_sensor
+        with mock.patch.object(claude_sensor, "install", return_value={"state": "old", "reason": "old CLI"}) as setup:
+            self.httpd.prepare_observability()
+            setup.assert_called_with(automatic=True)
+            first = path.read_bytes()
+            tokens = json.loads(first)["tokens"]
+            self.assertEqual(tokens["previous_reported"], original)
+            self.assertEqual(tokens["breakdown"]["subagent_coverage"], "partial")
+            self.assertIsNone(tokens["output"])
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.httpd.prepare_observability()
+            self.assertEqual(path.read_bytes(), first)
+
+    def test_claude_sensor_joins_exact_active_session_and_reports_down(self):
+        from harmony import claude_sensor
+        session = "10000000-0000-0000-0000-000000000001"
+        root = self.tmp / "sensor"
+        root.mkdir(mode=0o700)
+        journal = root / f"{session}.jsonl"
+        journal.write_text(json.dumps({"version": 1, "session_id": session, "event": "heartbeat",
+            "running": True, "measured_at": 995_000, "usage": {"context": {"tokens": 123}}, "agents": []}) + "\n")
+        journal.chmod(0o600)
+        now = [1000]
+        self.httpd.claude_sensor = claude_sensor.Collector(root, clock=lambda: now[0])
+        path = self.runs / "2-review.json"
+        run = json.loads(path.read_text())
+        run.update(provider="claude")
+        run["session_id"] = {"value": session}
+        path.write_text(json.dumps(run))
+        view = self.observability()["tasks"][0]
+        self.assertEqual(view["live"][0]["claude_sensor"]["value"]["usage"]["context"]["tokens"], 123)
+        now[0] = 1005
+        self.assertEqual(self.observability()["sensor_health"]["down"], 1)
+        run["session_id"] = {"value": "10000000-0000-0000-0000-000000000002"}
+        path.write_text(json.dumps(run))
+        view = self.observability()["tasks"][0]
+        self.assertEqual(view["live"][0]["claude_sensor"]["state"], "absent")
+
     def test_running_task_comes_first_with_live_phase_and_unknown_tokens(self):
         payload = self.observability()
         self.assertTrue(payload["available"])
@@ -457,13 +586,42 @@ class CompanionObservability(BoardFixture):
         phases = {p["id"]: p for p in first["phases"]}
         self.assertEqual(phases["implement"]["runs"][0]["status"], "recorded")
         # A live pid without the recorder proof never claims a running phase run.
-        self.assertEqual(phases["review-1"]["runs"], [{"run_id": "2-review", "status": "running (unconfirmed)"}])
+        self.assertEqual(phases["review-1"]["runs"][0]["status"], "running (unconfirmed)")
         proof = {"confirmed": True, "basis": "fixture proof"}
         with unittest.mock.patch.object(run_observability, "confirm_active", lambda *a, **k: proof):
             first = self.observability()["tasks"][0]
         phases = {p["id"]: p for p in first["phases"]}
-        self.assertEqual(phases["review-1"]["runs"], [{"run_id": "2-review", "status": "running"}])
+        self.assertEqual(phases["review-1"]["runs"][0]["status"], "running")
         self.assertEqual({t["task_id"] for t in payload["tasks"]}, {"1", "2", "4"})
+
+    def test_alive_recorder_goes_quiet_and_new_stream_event_restores_activity(self):
+        path = self.runs / "2-review.json"
+        raw = json.loads(path.read_text())
+        recorded = raw["telemetry"]["last_event_at"]
+        raw["telemetry"]["last_event_at"] = (datetime.now(timezone.utc) - timedelta(seconds=31)).isoformat()
+        path.write_text(json.dumps(raw))
+        proof = {"confirmed": True, "basis": "fixture"}
+        with unittest.mock.patch.object(run_observability, "confirm_active", return_value=proof):
+            view = self.observability()["tasks"][0]
+            self.assertEqual(view["live"][0]["activity"]["state"], "stale")
+            self.assertEqual(view["live"][0]["activity"]["max_age"], 30)
+            phases = {phase["id"]: phase for phase in view["phases"]}
+            self.assertEqual(phases["review-1"]["runs"][0]["status"], "quiet")
+            self.assertNotIn("▶", self.cards()[2]["observability"]["line"])
+            raw["telemetry"]["last_event_at"] = recorded
+            path.write_text(json.dumps(raw))
+            self.assertEqual(self.observability()["tasks"][0]["live"][0]["activity"]["state"], "fresh")
+
+    def test_aggregate_run_transcript_and_graph_failures_are_not_absence(self):
+        (self.runs / "bad.json").write_text("broken")
+        graph = self.workflow / "graphs" / "2.json"
+        graph.write_text("broken")
+        run = self.runs / "2-review.json"
+        raw = json.loads(run.read_text())
+        run.write_text(json.dumps({**raw, "unreadable_transcript": 2}))
+        self.assertEqual(self.observability()["read_health"], {"run records": 1, "graphs": 1, "transcripts": 2})
+        graph.unlink()
+        self.assertEqual(self.observability()["read_health"], {"run records": 1, "transcripts": 2})
 
     def test_resumed_codex_usage_is_served_unknown_with_scope_unverified_apart(self):
         usage = {"input_tokens": 100, "cached_input_tokens": 20, "cache_write_input_tokens": 0, "output_tokens": 7}
@@ -629,6 +787,7 @@ class QuotaLifecycle(unittest.TestCase):
             __import__("time").sleep(0.01)
         conn = http.client.HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=10)
         conn.request("GET", "/api/quota", headers={"Host": f"127.0.0.1:{httpd.server_address[1]}",
+                                                    "Authorization": "Bearer " + httpd.operator_token,
                                                     "Connection": "close"})
         body = json.loads(conn.getresponse().read())
         conn.close()

@@ -1,4 +1,4 @@
-"""Replay #212's recorded correction stop on a disposable board with simulated providers."""
+"""Replay the #212 correction-stop conditions with synthetic task data and simulated providers."""
 import json
 import re
 from pathlib import Path
@@ -53,7 +53,7 @@ class KanbanProviderTime(ChatFixture):
                              workflow_id='212-w1', queued=True)
             queue.write(doc)
         prior = self.ledger(212)['active']
-        # Preserve the original recorder durations without sleeping or calling providers.
+        # Apply the fixture's accounted durations without sleeping or calling providers.
         for attempt in prior['attempts']:
             record_path = self.runs / (attempt['run_id'] + '.json')
             record = json.loads(record_path.read_text())

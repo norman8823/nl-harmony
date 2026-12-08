@@ -6,6 +6,7 @@ new work. It never treats every prompt as a new task or reads Codex transcripts.
 from __future__ import annotations
 
 import contextlib
+import html
 import json
 import os
 from pathlib import Path
@@ -39,6 +40,45 @@ def _private_dir(path: Path) -> None:
         raise ValueError(f"Harmony needs an owner-only directory: {path}")
 
 
+def companion_request(record, path, *, data=None, method=None):
+    """Use the adapter credential only for this local Companion, never on a redirect."""
+    request = urllib.request.Request(f"http://127.0.0.1:{record['port']}{path}", data=data, method=method,
+                                     headers={"Content-Type": "application/json"})
+    instance = record.get("instance")
+    if isinstance(instance, str) and re.fullmatch(r"[0-9a-f]{32}", instance):
+        directory = registry_dir()
+        try:
+            _private_dir(directory.parent)
+            _private_dir(directory)
+            fd = os.open(directory / f"{instance}.access", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                    raise ValueError("Companion credential is not owner-only")
+                token = stream.read(128)
+        except FileNotFoundError:
+            # An rc4 listener may still be running during an in-place upgrade.
+            return request
+        if not re.fullmatch(rb"[A-Za-z0-9_-]{43}", token):
+            raise ValueError("Companion credential is invalid; restart Harmony")
+        request.add_unredirected_header("Authorization", "Bearer " + token.decode("ascii"))
+    return request
+
+
+def operator_page(record):
+    """The launcher hands the browser a private file, keeping its token out of argv and HTTP URLs."""
+    instance = record["instance"]
+    if isinstance(instance, str) and re.fullmatch(r"[0-9a-f]{32}", instance):
+        path = registry_dir() / f"{instance}.html"
+        try:
+            info = path.lstat()
+            if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077:
+                return path.as_uri()
+        except FileNotFoundError:
+            pass
+    return f"http://127.0.0.1:{record['port']}"
+
+
 @contextlib.contextmanager
 def advertise(server, project: dict):
     """Publish only this live server; the instance endpoint rejects stale records."""
@@ -50,17 +90,27 @@ def advertise(server, project: dict):
               "project": str(project["root"]), "workflow_dir": str(project["workflow_dir"]),
               "config": project["config"], "python": sys.executable}
     server.harmony_connection = record
-    path = directory / f"{instance}.json"
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as out:
-        json.dump(record, out)
+    url = html.escape(f"{server.url}/#access={server.operator_token}", quote=True)
+    files = {
+        f"{instance}.access": server.agent_token,
+        f"{instance}.html": f'<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url={url}">',
+        f"{instance}.json": json.dumps(record),
+    }
+    created = []
     try:
+        for name, content in files.items():
+            path = directory / name
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            created.append(path)
+            with os.fdopen(fd, "w", encoding="utf-8") as out:
+                out.write(content)
         yield record
     finally:
-        path.unlink(missing_ok=True)
+        for path in reversed(created):
+            path.unlink(missing_ok=True)
 
 
-def active_companions() -> list[dict]:
+def active_companions(*, all_instances=False) -> list[dict]:
     directory = registry_dir()
     if not directory.exists():
         return []
@@ -86,14 +136,14 @@ def active_companions() -> list[dict]:
             os.kill(pid, 0)
             if time.monotonic() >= deadline:
                 raise DiscoveryBusy("Companion discovery timed out; no board was selected")
-            with opener.open(f"http://127.0.0.1:{port}/api/harmony-connection", timeout=0.3) as response:
+            with opener.open(companion_request(record, "/api/harmony-connection"), timeout=0.3) as response:
                 live = json.loads(response.read(16000))
             if live != record:
                 continue
             if not all(isinstance(record[key], str) and Path(record[key]).is_absolute()
                        for key in ("python", "project", "workflow_dir")):
                 continue
-            found[record["workflow_dir"]] = record
+            found[(port, record["workflow_dir"]) if all_instances else record["workflow_dir"]] = record
         except DiscoveryBusy:
             raise
         except ProcessLookupError:
@@ -101,6 +151,8 @@ def active_companions() -> list[dict]:
             # registration cannot be in use. Clean crashes without touching live ones.
             try:
                 path.unlink(missing_ok=True)
+                for suffix in (".access", ".html"):
+                    path.with_suffix(suffix).unlink(missing_ok=True)
             except OSError:
                 pass
         except (OSError, ValueError, KeyError, TypeError):
@@ -124,10 +176,9 @@ def claim_queue_notices(record: dict) -> tuple[list[dict], int]:
     """Take up only the undelivered terminal outcomes this prompt will show, and count those left for a later prompt.
     A Companion that cannot answer simply reports nothing now."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    request = urllib.request.Request(f"http://127.0.0.1:{record['port']}/api/queue/notices",
-                                     data=json.dumps({"via": "codex_prompt_hook", "limit": MAX_PROMPT_NOTICES}).encode(),
-                                     headers={"Content-Type": "application/json"})
     try:
+        request = companion_request(record, "/api/queue/notices",
+                                    data=json.dumps({"via": "codex_prompt_hook", "limit": MAX_PROMPT_NOTICES}).encode())
         with opener.open(request, timeout=2) as response:
             reply = json.loads(response.read(256000))
             found, more = reply.get("notices"), reply.get("remaining")
@@ -432,9 +483,8 @@ def main() -> int:
         if (len(companions) == 1 and payload.get("cwd") and not payload.get("agent_id")
                 and not os.environ.get("HARMONY_RECORDING_RUN")):
             record = companions[0]
-            request = urllib.request.Request(f"http://127.0.0.1:{record['port']}/api/projects/discover",
-                data=json.dumps({"instance": record["instance"], "cwd": payload["cwd"], "provider": "codex"}).encode(),
-                headers={"Content-Type": "application/json"})
+            request = companion_request(record, "/api/projects/discover",
+                data=json.dumps({"instance": record["instance"], "cwd": payload["cwd"], "provider": "codex"}).encode())
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             with opener.open(request, timeout=2) as response:
                 policy = json.load(response)

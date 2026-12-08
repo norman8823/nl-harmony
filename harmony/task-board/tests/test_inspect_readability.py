@@ -11,7 +11,7 @@ from unittest import mock
 
 from test_task_lifecycle import LifecycleFixture, graph_ticket
 from test_board_observability import run_record, server
-from test_companion_ui import CHROME, run_browser
+from test_companion_ui import CHROME, operator_access, run_browser
 
 reporting = server.execution_report
 
@@ -111,7 +111,7 @@ class ProjectionAndBundle(LifecycleFixture):
         outside = self.repo / 'private.txt'; outside.write_text('DO_NOT_EXPORT')
         (self.proof_path.parent / 'escape.txt').symlink_to(outside)
         before = {p: p.read_bytes() for p in self.workflow.rglob('*.json')}
-        data, manifest = reporting.export_bundle(self.workflow, self.runs, '20')
+        data, manifest = reporting.export_bundle(self.workflow, self.runs, '20', include_evidence=True)
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             self.assertEqual(archive.read('workflow/executions/20/validation.log').decode(), full)
             combined = b'\n'.join(archive.read(n) for n in archive.namelist())
@@ -122,12 +122,22 @@ class ProjectionAndBundle(LifecycleFixture):
         self.assertEqual(before, {p: p.read_bytes() for p in before})
 
     def test_http_zip_is_usable_attachment_and_does_not_run_or_write(self):
+        (self.proof_path.parent / 'fixture.log').write_text('Dummy private log content')
+        (self.proof_path.parent / 'fixture.png').write_bytes(b'Dummy private screenshot')
         before = self.ledger_path.read_bytes()
         with mock.patch.object(server.task_execution, 'spawn_worker', side_effect=AssertionError('No launch')):
             status, body = self.request('GET', '/api/inspect/20/logs.zip')
         self.assertEqual(status, 200)
         with zipfile.ZipFile(io.BytesIO(body)) as archive:
-            self.assertIn('manifest.json', archive.namelist())
+            self.assertEqual(sorted(archive.namelist()), ['manifest.json', 'summary.json'])
+            self.assertEqual(json.loads(archive.read('manifest.json'))['mode'], 'summary')
+            self.assertEqual(json.loads(archive.read('summary.json'))['task_id'], '20')
+            self.assertNotIn(str(self.repo).encode(), archive.read('summary.json') + archive.read('manifest.json'))
+        status, body = self.request('GET', '/api/inspect/20/logs.zip?include_evidence=1')
+        self.assertEqual(status, 200)
+        with zipfile.ZipFile(io.BytesIO(body)) as archive:
+            self.assertIn('workflow/executions/20/fixture.log', archive.namelist())
+            self.assertIn('workflow/executions/20/fixture.png', archive.namelist())
         self.assertEqual(self.ledger_path.read_bytes(), before)
         self.assertEqual(self.request('GET', '/api/inspect/999999/logs.zip')[0], 404)
 
@@ -151,7 +161,7 @@ class ProjectionAndBundle(LifecycleFixture):
         record=json.loads(record_path.read_text());record.update(_path=str(foreign),stream_path=str(foreign));record_path.write_text(json.dumps(record))
         report=self.report();self.assertEqual(report['runs'][0]['messages'],[])
         self.assertEqual(Path(report['runs'][0]['evidence'][0]['path']).resolve(),record_path.resolve())
-        data,manifest=reporting.export_bundle(self.workflow,self.runs,'20')
+        data,manifest=reporting.export_bundle(self.workflow,self.runs,'20', include_evidence=True)
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             self.assertNotIn(b'FOREIGN_PRIVATE_CONTENT',b'\n'.join(archive.read(n) for n in archive.namelist()))
         self.assertTrue(any('not this task' in r['reason'] or 'does not match' in r['reason'] for r in manifest['unavailable']))
@@ -163,18 +173,24 @@ class ProjectionAndBundle(LifecycleFixture):
         (self.runs/'custom-review.json').write_text(json.dumps(record))
         run=next(r for r in self.report()['runs'] if r['run_id']=='custom-review')
         self.assertTrue(run['messages'])
-        data,_=reporting.export_bundle(self.workflow,self.runs,'20')
+        data,_=reporting.export_bundle(self.workflow,self.runs,'20', include_evidence=True)
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             self.assertIn('runs/custom-review.json',archive.namelist());self.assertIn('runs/custom-review.stream.jsonl',archive.namelist())
 
     def test_log_credentials_are_redacted_without_losing_public_output(self):
         log=self.proof_path.parent/'public.log'
         log.write_text('public output\nAuthorization: Basic DUMMY_BASIC_MARKER\n{"api_key":"DUMMY_CREDENTIAL_MARKER","password":"DUMMY_PASSWORD_MARKER"}\nGITHUB_TOKEN=DUMMY_GITHUB_MARKER\n')
-        data,manifest=reporting.export_bundle(self.workflow,self.runs,'20')
+        with log.open('a') as stream:
+            stream.write('Cookie: session=DUMMY_COOKIE_MARKER\nhttps://fixture:DUMMY_URL_MARKER@example.invalid\n'
+                         '-----BEGIN ' + 'PRIVATE KEY-----\nDUMMY_INCOMPLETE_MARKER')
+        data,manifest=reporting.export_bundle(self.workflow,self.runs,'20', include_evidence=True)
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             content=archive.read('workflow/executions/20/public.log')
             self.assertIn(b'public output',content)
-            for token in (b'DUMMY_BASIC_MARKER',b'DUMMY_CREDENTIAL_MARKER',b'DUMMY_PASSWORD_MARKER',b'DUMMY_GITHUB_MARKER'):self.assertNotIn(token,content)
+            for token in (b'DUMMY_BASIC_MARKER', b'DUMMY_CREDENTIAL_MARKER', b'DUMMY_PASSWORD_MARKER',
+                          b'DUMMY_GITHUB_MARKER', b'DUMMY_COOKIE_MARKER', b'DUMMY_URL_MARKER',
+                          b'DUMMY_INCOMPLETE_MARKER'):
+                self.assertNotIn(token, content)
         self.assertTrue(next(f for f in manifest['files'] if f['path'].endswith('public.log'))['redacted'])
 
     def test_opening_inspect_is_read_only_while_board_completion_policy_remains(self):
@@ -238,6 +254,8 @@ class DenseInspectBrowser(LifecycleFixture):
                 {'screenshot': str(self.evidence / (name + '-first.png'))},
                 {'click': '.download-logs'},
                 {'waitFor': "document.querySelector('.download-feedback').textContent.startsWith('Logs download ready')", 'timeout': 60000},
+                {'click': '.download-evidence'},
+                {'waitFor': "document.querySelector('.download-feedback').textContent.includes('Review private evidence before sharing')", 'timeout': 60000},
                 {'eval': "document.querySelector('.workflow-cycle details').open=true; document.querySelector('.workflow-cycle .execution-supporting').open=true;"},
                 {'waitFor': "document.querySelector('.workflow-cycle .execution-supporting[open]')"},
                 {'screenshot': str(self.evidence / (name + '-expanded.png'))},
@@ -249,7 +267,10 @@ class DenseInspectBrowser(LifecycleFixture):
         out = run_browser(self, origin=f'http://127.0.0.1:{self.port}', readOnly=True,
                           downloadDir=str(downloads), steps=steps, timeout=240)
         self.assertEqual(out['errors'], []);self.assertEqual(out['refused'], [])
-        bundles = list(downloads.glob('*.zip')); self.assertGreaterEqual(len(bundles), 1)
+        summaries = list(downloads.glob('*-logs*.zip')); self.assertGreaterEqual(len(summaries), 1)
+        with zipfile.ZipFile(summaries[-1]) as summary:
+            self.assertEqual(sorted(summary.namelist()), ['manifest.json', 'summary.json'])
+        bundles = list(downloads.glob('*-raw-evidence*.zip')); self.assertGreaterEqual(len(bundles), 1)
         with zipfile.ZipFile(bundles[-1]) as archive:
             manifest = json.loads(archive.read('manifest.json'))
             self.assertEqual(manifest['task_id'], '104')
@@ -381,8 +402,13 @@ class LiveInspectReadability(unittest.TestCase):
         root=Path(__file__).resolve().parents[3]
         evidence=root/'.workflow/evidence/task-80/direct-readability/live'
         evidence.mkdir(parents=True,exist_ok=True)
+        access = operator_access(origin)
         def get(path):
-            with urllib.request.urlopen(origin+path,timeout=120) as r:return r.read()
+            request = urllib.request.Request(origin + path)
+            if access:
+                request.add_unredirected_header('Authorization', 'Bearer ' + access)
+            with urllib.request.urlopen(request, timeout=120) as response:
+                return response.read()
         runtime=json.loads(get('/api/runtime'))
         for relative in ('harmony/execution_report.py','harmony/task-board/server.py','harmony/task-board/store.py','harmony/direct-workflow/run_observability.py','harmony/task-board/static/app.js','harmony/task-board/static/styles.css'):
             self.assertEqual(runtime['files'][relative],hashlib.sha256((root/relative).read_bytes()).hexdigest(),relative)
@@ -407,7 +433,7 @@ class LiveInspectReadability(unittest.TestCase):
         result=run_browser(self,origin=origin,readOnly=True,downloadDir=str(evidence/'downloads'),steps=steps,timeout=240)
         self.assertEqual(result['errors'],[]);self.assertEqual(result['refused'],[])
         # Also validate the complete real104 bundle independently of browser rendering.
-        data=get('/api/inspect/104/logs.zip')
+        data=get('/api/inspect/104/logs.zip?include_evidence=1')
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             manifest=json.loads(archive.read('manifest.json'));self.assertGreater(len(manifest['files']),150)
             self.assertIn('workflow/executions/104.json',archive.namelist())

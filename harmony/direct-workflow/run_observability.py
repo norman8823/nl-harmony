@@ -56,8 +56,11 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
+if str(HERE.parents[1]) not in sys.path:
+    sys.path.insert(0, str(HERE.parents[1]))
 
 import direct_run_recorder as recorder  # noqa: E402
+from harmony import observability_freshness as freshness  # noqa: E402
 
 INSPECTION_KIND = "run-inspection/v1"
 SUMMARY_KIND = "task-summary/v1"
@@ -66,7 +69,7 @@ COMPARISON_KIND = "comparison/v1"
 TOKEN_FIELDS = tuple(recorder.USAGE_FIELDS)  # uncached_input, cache_creation_input, cached_input, output
 INPUT_FIELDS = ("uncached_input", "cache_creation_input", "cached_input")
 NO_DOUBLE_COUNT = (
-    "sum of each run's per-invocation `tokens` (result.usage); "
+    "sum of each run's recorded invocation tokens; "
     "session-cumulative modelUsage/total_cost_usd is never added"
 )
 
@@ -106,29 +109,53 @@ def load_record(path: str | os.PathLike) -> dict[str, Any]:
     return record
 
 
-def iter_record_paths(directory: Path) -> list[Path]:
-    if not directory.is_dir():
+def iter_record_paths(directory: Path, *, health=None) -> list[Path]:
+    try:
+        paths = sorted(p for p in directory.iterdir() if p.suffix == ".json"
+                       and not p.name.startswith(".") and not p.name.endswith(".stream.json"))
+    except FileNotFoundError:
         return []
-    return sorted(
-        p for p in directory.glob("*.json")
-        if not p.name.startswith(".") and not p.name.endswith(".stream.json")
-    )
+    except OSError:
+        freshness.note_failure(health, "run records")
+        return []
+    return paths
 
 
-def record_snapshot(directory: Path, *, record_reader=None) -> list[tuple[Path, dict[str, Any]]]:
+def refresh_retained_claude_usage(directory: Path) -> int:
+    """First-launch compatibility for completed records with a retained capture."""
+    updated = 0
+    for path in iter_record_paths(directory):
+        if not path.with_suffix(".stream.jsonl").is_file():
+            continue
+        try:
+            updated += recorder.recompute_claude_usage(path, relocated_stream=True, automatic=True)
+        except (OSError, ValueError, AttributeError, recorder.RefusedError):
+            # An unrelated provider, unfinished record or unverified capture
+            # retains its original data and never blocks Companion startup.
+            continue
+    return updated
+
+
+def record_snapshot(directory: Path, *, record_reader=None, health=None) -> list[tuple[Path, dict[str, Any]]]:
     """Parse one request's records once. Never retain snapshots between refreshes."""
     rows = []
-    for path in iter_record_paths(directory):
+    for path in iter_record_paths(directory, health=health):
         try:
             raw = record_reader(path) if record_reader else json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
+            freshness.note_failure(health, "run records")
             continue
         if isinstance(raw, dict) and raw.get("schema") == recorder.SCHEMA:
             rows.append((path, raw))
+            count = raw.get("unreadable_transcript")
+            if type(count) is int and count > 0:
+                freshness.note_failure(health, "transcripts", count)
+        else:
+            freshness.note_failure(health, "run records")
     return rows
 
 
-def load_task_records(directory: Path, task_id: str, *, record_reader=None, snapshot=None) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+def load_task_records(directory: Path, task_id: str, *, record_reader=None, snapshot=None, health=None) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     """Completed records of one task, plus records skipped and why.
 
     A `reserved` (running or interrupted) or `launch_failed` record is not a
@@ -138,15 +165,8 @@ def load_task_records(directory: Path, task_id: str, *, record_reader=None, snap
     """
     task_id = str(task_id)
     found, skipped = [], []
-    rows = snapshot if snapshot is not None else ((path, None) for path in iter_record_paths(directory))
+    rows = snapshot if snapshot is not None else record_snapshot(directory, record_reader=record_reader, health=health)
     for path, raw in rows:
-        try:
-            if snapshot is None:
-                raw = record_reader(path) if record_reader else json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(raw, dict) or raw.get("schema") != recorder.SCHEMA:
-            continue
         status = raw.get("status")
         if status is not None:
             owner = raw.get("task_id")
@@ -376,6 +396,12 @@ def run_duration(record: dict[str, Any]) -> dict[str, Any]:
 
 def run_tokens(record: dict[str, Any]) -> dict[str, Any]:
     tokens = record.get("tokens") or {}
+    breakdown = tokens.get("breakdown") or {}
+    child_usage = breakdown.get("subagents") or {}
+    partial = bool(breakdown.get("subagent_seen") and any(child_usage.get(f) is None for f in TOKEN_FIELDS))
+    if partial:
+        tokens = {**tokens, **{field: (breakdown.get("total") or {}).get(field) for field in TOKEN_FIELDS},
+                  "breakdown": {**breakdown, "subagent_coverage": "partial"}}
     values = {name: _num(tokens.get(name)) for name in TOKEN_FIELDS}
     complete = all(v is not None for v in values.values())
     return {
@@ -383,6 +409,7 @@ def run_tokens(record: dict[str, Any]) -> dict[str, Any]:
         "source": tokens.get("source"),
         "scope": tokens.get("scope"),
         "cross_check": tokens.get("cross_check"),
+        **{key: tokens[key] for key in ("breakdown", "recomputed_at") if key in tokens},
         "complete": complete,
     }
 
@@ -548,6 +575,7 @@ def summarize_task(
             "status": record.get("status"),
             "duration_ms": run_duration(record),
             "tokens": {f: tokens[f] for f in TOKEN_FIELDS},
+            **{key: tokens[key] for key in ("breakdown", "recomputed_at") if key in tokens},
             "estimated_list_cost_usd": attributable_estimate(record)["value"],
             "actual_provider_charge_usd": provider_charge(record)["value"],
             "outcome_cli": ((record.get("outcome") or {}).get("cli") or {}).get("value"),
@@ -575,6 +603,8 @@ def summarize_task(
         if all(token_totals[f] is not None for f in INPUT_FIELDS) else None
     )
     token_totals["basis"] = NO_DOUBLE_COUNT
+    token_totals["partial_subagent_runs"] = sum(
+        (run.get("breakdown") or {}).get("subagent_coverage") == "partial" for run in runs)
 
     durations = [run["duration_ms"]["value"] for run in runs]
     duration_total = _sum_all(durations)
@@ -646,8 +676,12 @@ def summarize_task(
 
 
 def summarize_task_dir(directory: Path, task_id: str, *, record_reader=None, snapshot=None, **kwargs: Any) -> dict[str, Any]:
-    records, skipped = load_task_records(directory, task_id, record_reader=record_reader, snapshot=snapshot)
-    return summarize_task(records, task_id, skipped=skipped, **kwargs)
+    health = {}
+    records, skipped = load_task_records(directory, task_id, record_reader=record_reader, snapshot=snapshot, health=health)
+    summary = summarize_task(records, task_id, skipped=skipped, **kwargs)
+    if health:
+        summary["read_health"] = health
+    return summary
 
 
 # --- attribution: task / provider / model / role / run ----------------------------
@@ -743,8 +777,7 @@ def attribute_usage(record: dict[str, Any]) -> list[dict[str, Any]]:
         naming every model, never a copy per model;
       * nothing reported (Codex exec) -> the requested model, labelled so.
 
-    No row is made per subagent: subagent usage is already inside the run's
-    `usage`, and the record holds no per-subagent counters or identity.
+    The run's stream breakdown tracks main and subagent counters as separate scopes.
     """
     tokens = run_tokens(record)
     counters = {f: tokens[f] for f in TOKEN_FIELDS}
@@ -752,7 +785,8 @@ def attribute_usage(record: dict[str, Any]) -> list[dict[str, Any]]:
     provider = run_provider(record)
     base = {"task_id": str(record.get("task_id")), "run_id": record.get("run_id"),
             "role": record.get("role"), "role_label": role_label(record.get("role")),
-            "provider": provider}
+            "provider": provider,
+            "partial_subagent_usage": (tokens.get("breakdown") or {}).get("subagent_coverage") == "partial"}
     reported = _reported_models(record)
     requested = _value((record.get("model") or {}).get("requested"))
 
@@ -797,9 +831,10 @@ def aggregate_attribution(rows: list[dict[str, Any]], keys: tuple[str, ...]) -> 
         key = tuple(item.get(k) for k in keys)
         group = groups.setdefault(key, {**{k: item.get(k) for k in keys}, "runs": [],
                                         "tokens": {f: [] for f in TOKEN_FIELDS}, "reasoning_output": [],
-                                        "input_total": [], "total": []})
+                                        "input_total": [], "total": [], "partial_subagent_runs": 0})
         if item["run_id"] not in group["runs"]:
             group["runs"].append(item["run_id"])
+            group["partial_subagent_runs"] += int(bool(item.get("partial_subagent_usage")))
         for f in TOKEN_FIELDS:
             group["tokens"][f].append(item["tokens"][f])
         for name in ("reasoning_output", "input_total", "total"):
@@ -833,8 +868,8 @@ def attribution(records: list[dict[str, Any]]) -> dict[str, Any]:
         "basis": "per-invocation tokens (" + NO_DOUBLE_COUNT + "); each run's rows partition it once; "
                  "reasoning_output is a subset of output and never added; total = the provider's input + output",
         "cached_share_basis": CACHED_SHARE_BASIS,
-        "subagents": "not attributed separately: subagent usage is already inside its run's usage, and the "
-                     "record holds no per-subagent counters or identity",
+        "subagents": "Claude stream totals add measured main and subagent usage once. Observed subagent "
+                     "activity with missing counters leaves the affected totals unknown",
     }
 
 
@@ -1027,10 +1062,17 @@ def live_runs(directory: Path, task_id: str | None = None, now: dt.datetime | No
             continue
         alive = _alive(raw)
         started = _parse_time(raw.get("started_at"))
-        telemetry = raw.get("telemetry") or {}
+        telemetry = raw.get("telemetry")
+        if not isinstance(telemetry, dict):
+            telemetry = {} if telemetry is None else {"last_event_at": "invalid"}
+        active = confirm_active(raw, alive, probe)
+        activity = (freshness.run_activity(telemetry, raw.get("started_at"), now.timestamp())
+                    if active["confirmed"] else freshness.reading(None, "recorder stream", None,
+                        freshness.LIVE_MAX_AGE, now=now.timestamp(), error=active["basis"] if alive is None else None))
         out.append({
             "run_id": raw.get("run_id"), "task_id": str(raw.get("task_id")), "role": raw.get("role"),
             "role_label": role_label(raw.get("role")), "provider": raw.get("provider"),
+            "session_id": _value(raw.get("session_id")),
             "model_requested": _value((raw.get("model") or {}).get("requested")),
             "models_seen": telemetry.get("models_seen") or [],
             "started_at": raw.get("started_at"), "snapshot_at": raw.get("snapshot_at"),
@@ -1039,7 +1081,8 @@ def live_runs(directory: Path, task_id: str | None = None, now: dt.datetime | No
                             "recorder process gone and no final record was written" if alive is False else
                             "recorded on another host or without a pid"),
             "elapsed_ms": int((now - started).total_seconds() * 1000) if started and alive is not False else None,
-            "active": confirm_active(raw, alive, probe),
+            "active": active,
+            "activity": activity,
             "telemetry": telemetry,
         })
     return sorted(out, key=lambda r: str(r.get("started_at")), reverse=True)
@@ -1080,14 +1123,17 @@ def _phases(graph: dict[str, Any] | None, summary: dict[str, Any], live: list[di
                 run = running[rid]
                 status = run["state"]
                 if confirmed_running(run):
-                    status = "running"
+                    status = "running" if run["activity"]["state"] == "fresh" else "quiet"
                 elif status != "interrupted":
                     status = "running (unconfirmed)"
-                runs.append({"run_id": rid, "status": status})
+                runs.append({"run_id": rid, "status": status, "activity": run["activity"]})
             else:
                 runs.append({"run_id": rid, "status": "not a completed record" if rid in other else "missing"})
-        phases.append({key: node.get(key) for key in ("id", "type", "role", "state", "model", "started_at",
-                                                        "completed_at", "outcome")} | {"runs": runs})
+        phase = {key: node.get(key) for key in ("id", "type", "role", "state", "model", "started_at",
+                                                "completed_at", "outcome")} | {"runs": runs}
+        if phase["state"] == "running" and not any(run["status"] == "running" for run in runs):
+            phase["state"] = "quiet" if any(run["status"] == "quiet" for run in runs) else "unconfirmed"
+        phases.append(phase)
     return phases
 
 
@@ -1223,9 +1269,14 @@ def card_metrics(summary: dict[str, Any], live: list[dict[str, Any]] | None = No
         duration = summary["duration_ms"]["value"]
         if total is not None:
             parts.append(f"{fmt_tokens(total)} tok")
+        missing = tokens.get("partial_subagent_runs", 0)
+        if missing:
+            parts.append(f"{missing} run{'s' if missing != 1 else ''} missing subagent usage")
         if duration is not None:
             parts.append(fmt_duration(duration))
     for run in running:
+        if run.get("activity", {}).get("state") != "fresh":
+            continue
         elapsed = run.get("elapsed_ms")
         parts.append(f"▶ {run.get('role_label') or run.get('role')}"
                      + (f" {fmt_duration(elapsed)}" if elapsed is not None else ""))
@@ -1344,6 +1395,8 @@ def render_summary(summary: dict[str, Any]) -> str:
         f"  provider charge {_fmt(summary['actual_provider_charge_usd']['value'])}",
     ]
     groups = (summary.get("attribution") or {}).get("by_provider_model") or []
+    if missing := tok.get("partial_subagent_runs"):
+        lines.append(f"  coverage       {missing} run{'s' if missing != 1 else ''} missing subagent usage")
     if groups:
         lines.append("  by provider/model (processed input + output; reasoning output is a subset, not added)")
         for group in groups:
@@ -1355,6 +1408,9 @@ def render_summary(summary: dict[str, Any]) -> str:
         lines.append(f"    role {role_label(group['role']):<13} {_fmt(group['total'])}  runs {len(group['runs'])}")
     for item in summary["skipped_records"]:
         lines.append(f"  skipped {item['path']}: {item['why']}")
+    if summary.get("read_health"):
+        lines.append("  Observability read health · unreadable " + ", ".join(
+            f"{count} {name}" for name, count in summary["read_health"].items()))
     lines.append("unknowns: " + (", ".join(summary["unknowns"]) or "none"))
     return "\n".join(lines)
 

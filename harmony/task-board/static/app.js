@@ -3,6 +3,31 @@
 /* Board UI. Every value that came from a ticket is written with textContent or
  * a validated href, so ticket text can never become markup or a script. */
 
+const companionAccessKey = "harmony-companion-access";
+const launchAccess = /^#access=([A-Za-z0-9_-]{43})$/.exec(location.hash);
+if (launchAccess) {
+  localStorage.setItem(companionAccessKey, launchAccess[1]);
+  history.replaceState(history.state, "", location.pathname + location.search);
+}
+
+async function companionFetch(path, options = {}) {
+  if (new URL(path, location.origin).origin !== location.origin) {
+    throw new Error("Companion requests must stay on this instance");
+  }
+  const headers = { ...options.headers };
+  const access = localStorage.getItem(companionAccessKey);
+  if (access && path.startsWith("/api/")) headers.Authorization = "Bearer " + access;
+  const response = await fetch(path, { ...options, headers, redirect: "error" });
+  if (response.status === 401 && !document.getElementById("companion-auth-needed")) {
+    const notice = document.createElement("p");
+    notice.id = "companion-auth-needed";
+    notice.setAttribute("role", "status");
+    notice.textContent = "Reopen Companion with the harmony command or the browser link printed by its launcher.";
+    document.body.prepend(notice);
+  }
+  return response;
+}
+
 const STAGES = ["Next", "In Progress", "Blocked", "Done"];
 // The canonical stage "Next" is shown as To Do; the stored value stays "Next".
 const STAGE_LABELS = { Next: "To Do" };
@@ -668,7 +693,8 @@ function workflowPhase(card, q) {
   }
   const base = executionTitle(execution) + fromQueue;
   const activity = execution.recorder_activity || [];
-  const live = activity.filter((a) => a.state === "running");
+  const live = activity.filter((a) => a.state === "running" && a.telemetry_state?.state === "fresh");
+  const quiet = activity.filter((a) => a.state === "running" && a.telemetry_state?.state !== "fresh");
   const unsure = activity.filter((a) => a.state !== "running");
   const runs = (list) => list.map((a) => a.run_id + (a.role ? " (" + a.role + ")" : "")).join(", ");
   const unsureNote = unsure.length ? "\nNot established as stopped: " + runs(unsure) : "";
@@ -702,6 +728,8 @@ function workflowPhase(card, q) {
   }
   if (unsure.length) return { text: "Run uncertain", kind: "tag-gate", workflow: true, model: "unknown",
     title: base + "\nThe recorder cannot establish whether " + runs(unsure) + " still runs." };
+  if (quiet.length) return { text: quietLabel(latestActivity(quiet.map(a => a.telemetry_state))), kind: "tag-workflow",
+    workflow: true, model: "quiet", proven: true, title: "The recorder is alive. " + quietLabel(latestActivity(quiet.map(a => a.telemetry_state))) };
   const none = "\n" + NO_MODEL + ": the recorder confirms no live run of this task.";
   const last = execution.node ? "\nLast phase started: " + execution.node + (execution.run_id ? " (run " + execution.run_id + ")" : "") : "";
   if (execution.state === "between_phases") return { text: "Between phases", kind: "tag-workflow", workflow: true,
@@ -750,6 +778,7 @@ function workflowStillActive(card, phase) {
 }
 
 function executionNextAction(execution, phase) {
+  if (phase?.model === "quiet") return "Await the recorder’s next activity or recorded result.";
   // An interrupted reopened-cycle Start claimed nothing (not active), yet its next step is the server's own text.
   if (execution?.next_action) return execution.next_action;
   if (!execution || !execution.active) return null;
@@ -992,6 +1021,32 @@ function preserveReading(root, renderView) {
 
 // Track only reads used by automatic view refresh, never action/approval requests.
 const updateFailures = new Set();
+let readHealth = {}, logReadHealth = {}, sensorHealth = {};
+function showReadHealth() {
+  const notice = document.getElementById("observability-health");
+  const counts = {...readHealth};
+  Object.entries(logReadHealth).forEach(([name, count]) => { counts[name] = Math.max(counts[name] || 0, count); });
+  const items = Object.entries(counts).filter(([, count]) => count > 0).map(([name, count]) => count + " " + name);
+  const hints = [];
+  if (items.length) hints.push("unreadable " + items.join(", "));
+  if (sensorHealth.down) hints.push(sensorHealth.down + " Claude sensor" + (sensorHealth.down === 1 ? "" : "s") + " down");
+  if (sensorHealth.setup_reason) hints.push("Claude sensor unavailable · " + sensorHealth.setup_reason);
+  if (sensorHealth.restart_sessions) hints.push(sensorHealth.restart_sessions + " open Claude session"
+    + (sensorHealth.restart_sessions === 1 ? "" : "s") + " without a heartbeat. Restart session for live usage.");
+  notice.hidden = !hints.length;
+  notice.textContent = hints.length ? "Observability read health · " + hints.join(" · ") : "";
+}
+
+function showCompanionBuild(status) {
+  const notice = document.getElementById("companion-build");
+  if (!status.build_version) return;
+  const adapters = (status.adapter_versions || []).filter(version => version !== status.build_version);
+  const warnings = [status.version_mismatch && "installed nlh " + status.installed_version,
+    adapters.length && "connected adapter " + adapters.join(", ")].filter(Boolean);
+  notice.hidden = false;
+  notice.textContent = "Companion " + status.build_version + (warnings.length ? " · Version mismatch with " + warnings.join(" and ") : "");
+  notice.dataset.state = warnings.length ? "warning" : "current";
+}
 function showUpdateHealth() {
   const notice = document.getElementById("updates-status");
   const hidden = updateFailures.size === 0 && !document.getElementById("updates-retry").disabled;
@@ -1005,10 +1060,11 @@ function placeUpdateHealth(inTasks) {
 async function api(path, options) {
   const updateRead = (!options?.method || options.method === "GET")
     && /^\/api\/(?:board(?:\/\d+)?|observability(?:\/\d+)?|queue|inspect\/\d+|tasks\/\d+\/readiness)(?:\?|$)/.test(path);
-  const controller = updateRead ? new AbortController() : null;
-  const timeout = controller ? setTimeout(() => controller.abort(), 30000) : null;
+  const deadline = /^\/api\/(?:quota|execution-log\/\d+)(?:\?|$)/.test(path) ? 10000 : updateRead ? 30000 : null;
+  const controller = deadline ? new AbortController() : null;
+  const timeout = controller ? setTimeout(() => controller.abort(), deadline) : null;
   try {
-  const response = await fetch(path, {
+    const response = await companionFetch(path, {
     ...options,
     ...(controller ? {signal: controller.signal, cache: "no-store"} : {}),
     headers: { "Content-Type": "application/json", "X-Harmony-Offer-UI": "scope-budget-v1", ...(options && options.headers) },
@@ -1088,14 +1144,24 @@ async function refreshBoard() {
     renderProjectUpdate(projectCards());
     return;
   }
+  if (inspectId === null && activeTab === "kanban") {
+    readHealth = payload.read_health || {};
+    sensorHealth = payload.sensor_health || {};
+    logReadHealth = {};
+    showReadHealth();
+  }
   if (tourDialog.open || document.activeElement?.matches("#panel-kanban textarea, #panel-kanban input")) return;
   cards = payload.cards;
   queue = payload.queue || null;
-  const key = JSON.stringify([cards, queue]);
+  const key = JSON.stringify([cards, queue], (name, value) => name === "reading" && value?.source === "workflow coordinator"
+    ? {...value, measured_at: null} : value);
   if (key !== boardContentKey) {
     renderRefreshedBoard(payload);
     boardContentKey = key;
-  } else renderProjectUpdate(projectCards());
+  } else {
+    renderProjectUpdate(projectCards());
+    for (const node of lanesEl.querySelectorAll("[data-elapsed-start]")) showTaskElapsed(node, node.dataset.elapsedStart);
+  }
   renderManagedGuide();
   if (priorFeedback && statusEl.firstChild === priorFeedback && statusEl.dataset.kind !== "busy") say("");
   const stamp = document.getElementById("board-refreshed");
@@ -3234,6 +3300,32 @@ function telemetryBlock(t, heading) {
   return box;
 }
 
+function claudeSensorBlock(sample, {context = true} = {}) {
+  if (sample?.state !== "fresh") return null;
+  const value = sample.value;
+  const usage = value.usage || {};
+  const box = el("div", "telemetry");
+  box.append(el("h4", null, "Claude sensor"), kv("Heartbeat", epochWhen(sample.measured_at), sample.source));
+  if (context && usage.context) {
+    const c = usage.context;
+    box.append(kv("Context", fmtTokens(c.tokens) + " / " + fmtTokens(c.window)
+      + (Number.isFinite(c.percent) ? " (" + c.percent + "%)" : ""), sample.source));
+  }
+  if (Number.isFinite(usage.cost?.usd)) box.append(kv("Session cost estimate", "$" + usage.cost.usd.toFixed(4), sample.source));
+  if (value.turn_usage) {
+    box.append(table(["Completed turns", "Fresh input", "Cache write", "Cache read", "Output"],
+      [["Main", ...value.turn_usage.main.map(fmtTokens)], ["Subagents", ...value.turn_usage.subagents.map(fmtTokens)]]));
+  }
+  if (value.agents?.length) {
+    box.append(table(["Subagent", "State", "Tokens", "Latest samples", "Last request"], value.agents.map(agent => [
+      agent.type || UNKNOWN, agent.status || UNKNOWN, fmtTokens(agent.tokenCount),
+      (agent.tokenSamples || []).map(fmtTokens).join(", ") || UNKNOWN,
+      agent.lastRequest ? [agent.lastRequest.model, agent.lastRequest.effort, agent.lastRequest.cacheTtl]
+        .filter(Boolean).join(" · ") : UNKNOWN])));
+  }
+  return box;
+}
+
 function table(headers, rows) {
   const tableEl = el("table", "obs-table");
   const head = el("tr");
@@ -3262,7 +3354,8 @@ function renderPhases(phases) {
   phases.forEach((phase) => {
     const item = el("li", "phase phase-" + (phase.state || "unknown"));
     item.append(el("strong", null, phase.id), el("span", null, " " + (phase.state || UNKNOWN)));
-    const runs = (phase.runs || []).map((r) => r.status + (r.total_tokens != null ? " " + fmtTokens(r.total_tokens) + " tok" : "")
+    const runs = (phase.runs || []).map((r) => (r.status === "quiet" ? quietLabel(r.activity) : r.status)
+      + (r.total_tokens != null ? " " + fmtTokens(r.total_tokens) + " tok" : "")
       + (r.duration_ms != null ? " " + fmtDuration(r.duration_ms) : ""));
     if (runs.length) item.append(el("span", "phase-runs", " · " + runs.join(", ")));
     item.title = (phase.role || "") + (phase.model ? " · " + phase.model : "")
@@ -3278,16 +3371,32 @@ function renderTaskObs(view) {
   head.append(el("h3", null, "Task #" + view.task_id + (view.title ? " — " + view.title : "")));
   if (view.status) head.append(tag("status " + view.status));
   section.append(head);
-  section.append(renderPhases(view.phases));
+  if (view.graph_state !== "unreadable") section.append(renderPhases(view.phases));
+  const directSensor = claudeSensorBlock(view.claude_sensor);
+  if (directSensor) section.append(directSensor);
 
   view.live.forEach((run) => {
     const live = el("div", "live-run" + (run.state === "interrupted" ? " interrupted" : ""));
     const model = run.model_requested ? "requested " + run.model_requested : "model unknown";
-    const state = run.state === "running" && !isConfirmedRun(run) ? "running (unconfirmed)" : run.state;
+    const state = isQuietRun(run) ? quietLabel(run.activity) : run.state === "running" && !isConfirmedRun(run)
+      ? "Activity unconfirmed" : run.state;
     live.append(el("h4", null, (run.state === "interrupted" ? "■ " : "▶ ") + run.role_label + " · " + run.provider + " · " + model
       + " · " + state + (run.elapsed_ms != null ? " " + fmtDuration(run.elapsed_ms) : "")));
     live.title = run.state_basis + (run.active ? " · " + run.active.basis : "") + " · run " + run.run_id;
-    live.append(telemetryBlock(run.telemetry));
+    const sensorContext = run.claude_sensor?.state === "fresh" ? run.claude_sensor.value.usage?.context : null;
+    if (["fresh", "stale"].includes(run.activity?.state)) {
+      const stream = run.activity.value;
+      const telemetry = {...stream};
+      if (sensorContext && Number.isFinite(sensorContext.tokens)) telemetry.context = {...sensorContext, basis: run.claude_sensor.source};
+      const sensorTotals = run.claude_sensor?.state === "fresh" ? run.claude_sensor.value.turn_usage?.total : null;
+      if (sensorTotals) telemetry.cumulative = {processed_input: sensorTotals[0] + sensorTotals[1] + sensorTotals[2],
+        output: sensorTotals[3], provisional: true, basis: "Claude sensor · completed main and subagent turns"};
+      live.append(telemetryBlock(telemetry));
+    } else if (!sensorContext) {
+      live.append(el("p", "is-unknown", run.activity?.state === "unreadable" ? "Telemetry unreadable" : "No model activity recorded"));
+    }
+    const sensor = claudeSensorBlock(run.claude_sensor, {context: !["fresh", "stale"].includes(run.activity?.state)});
+    if (sensor) live.append(sensor);
     section.append(live);
   });
 
@@ -3308,18 +3417,32 @@ function renderTaskObs(view) {
           fmtDuration(run.duration_ms.value), fmtTokens(processed), fmtTokens(run.tokens.output),
           ctx.tokens != null ? fmtTokens(ctx.tokens) + (ctx.percent != null ? " (" + ctx.percent + "%)" : "") : UNKNOWN,
           typeof run.estimated_list_cost_usd === "number" ? "$" + run.estimated_list_cost_usd.toFixed(4) : UNKNOWN,
-          (run.outcome_cli || UNKNOWN) + (run.outcome_review ? " / review " + run.outcome_review : ""),
+          (run.outcome_cli || UNKNOWN) + (run.outcome_review ? " / review " + run.outcome_review : "")
+            + (run.breakdown?.subagent_coverage === "partial" ? " · missing subagent usage" : "")
+            + (run.breakdown?.reconciliation.state === "mismatch" ? " · usage mismatch" : ""),
         ];
       })
     ));
     // Each completed run's final telemetry (context, cumulative, time series), collapsed.
     summary.runs.forEach((run) => {
       const t = (view.telemetry || {})[run.run_id];
-      if (!t) return;
+      if (!t && !run.breakdown) return;
       const details = el("details", "run-telemetry");
       details.dataset.runId = run.run_id;
       details.append(el("summary", null, "Telemetry · " + run.role_label + " · " + run.run_id));
-      details.append(telemetryBlock(t));
+      if (t) details.append(telemetryBlock(t));
+      if (run.breakdown) {
+        const labels = ["Main", "Subagents"];
+        const usage = [run.breakdown.main, run.breakdown.subagents];
+        const fields = ["uncached_input", "cache_creation_input", "cached_input", "output"];
+        details.append(table(["Thread", "Fresh input", "Cache write", "Cache read", "Output"],
+          usage.map((row, index) => [labels[index], ...fields.map(field => fmtTokens(row[field]))])));
+        const check = run.breakdown.reconciliation;
+        details.append(el("p", check.state === "mismatch" ? "is-unknown" : "hint",
+          "Main usage reconciliation · " + check.state + (check.different.length ? " · " + check.different.join(", ") : "")
+          + (check.result_count > 1 ? " · " + check.result_count + " result events" : "")
+          + (run.recomputed_at ? " · recomputed from retained stream" : "")));
+      }
       section.append(details);
     });
     const attribution = summary.attribution || {};
@@ -3329,16 +3452,19 @@ function renderTaskObs(view) {
       typeof g.cached_share === "number" ? fmtShare(g.cached_share) : UNKNOWN, fmtTokens(g.total)];
     const counterHeads = ["Fresh input", "Cache read", "Cache write", "Output", "Cached share", "Input + output"];
     section.append(el("h4", null, "Usage by provider and model"));
+    const coveredRuns = (g) => String(g.runs.length) + (g.partial_subagent_runs
+      ? " (" + g.partial_subagent_runs + " missing subagent usage)" : "");
     section.append(table(["Provider", "Model", "Runs", ...counterHeads, "Reasoning (subset of output)"],
       (attribution.by_provider_model || []).map((g) => [g.provider,
         g.model ? (g.model_name ? g.model_name + " (" + g.model + ")" : g.model)
-          + (SOURCE_NOTES[g.model_source] || "") : UNKNOWN, String(g.runs.length),
+          + (SOURCE_NOTES[g.model_source] || "") : UNKNOWN, coveredRuns(g),
         ...counters(g), g.reasoning_output != null ? fmtTokens(g.reasoning_output) : "not reported"])));
     section.append(el("h4", null, "Usage by role"));
     section.append(table(["Role", "Runs", ...counterHeads],
-      (attribution.by_role || []).map((g) => [ROLE_LABELS[g.role] || g.role, String(g.runs.length), ...counters(g)])));
+      (attribution.by_role || []).map((g) => [ROLE_LABELS[g.role] || g.role, coveredRuns(g), ...counters(g)])));
     const foot = el("p", "hint", "Task total: " + fmtTokens(summary.tokens.processed_input != null && summary.tokens.output != null
       ? summary.tokens.processed_input + summary.tokens.output : null) + " tokens · " + fmtDuration(summary.duration_ms.value)
+      + (summary.tokens.partial_subagent_runs ? " · " + summary.tokens.partial_subagent_runs + " missing subagent usage" : "")
       + ". " + (attribution.basis || "") + (attribution.cached_share_basis ? ". Cached share: " + attribution.cached_share_basis : "")
       + (attribution.subagents ? ". Subagents: " + attribution.subagents : "")
       + "." + (summary.unknowns.length ? " Unknown: " + summary.unknowns.join(", ") + "." : ""));
@@ -3374,7 +3500,21 @@ function byNewest(a, b) {
 
 // A run proven in progress: its own recorder process, for this task and role (`active.confirmed`).
 function isConfirmedRun(run) {
-  return run.state === "running" && !!run.active && run.active.confirmed === true;
+  return run.activity?.state === "fresh";
+}
+
+function isQuietRun(run) {
+  return run.active?.confirmed === true && run.activity?.state !== "fresh";
+}
+
+function latestActivity(samples) {
+  return samples.reduce((latest, item) => ((item?.measured_at ?? item?.quiet_since ?? 0)
+    > (latest?.measured_at ?? latest?.quiet_since ?? 0) ? item : latest), null);
+}
+
+function quietLabel(activity) {
+  const at = activity?.measured_at ?? activity?.quiet_since;
+  return Number.isFinite(at) ? "Quiet since " + new Date(at * 1000).toLocaleTimeString() : "No model activity recorded";
 }
 
 /* Distinct tasks with a confirmed running run, newest confirmed run first,
@@ -3420,6 +3560,7 @@ function renderLatestCompletion(latest, stale, cards) {
 function currentPhase(view) {
   const phases = (view && view.phases) || [];
   const now = phases.find((p) => p.state === "running")
+    || phases.find((p) => ["quiet", "unconfirmed"].includes(p.state))
     || phases.find((p) => p.state === "failed")
     || phases.find((p) => p.state === "blocked" && p.type !== "release");
   const reviews = phases.filter((p) => p.type === "review" && p.state === "completed");
@@ -3427,7 +3568,8 @@ function currentPhase(view) {
   if (!now && reviews.length && reviews[reviews.length - 1].outcome === "pass" && release
       && (release.state === "blocked" || release.state === "pending")) return "Review complete · Awaiting approval";
   const shown = now || phases.find((p) => p.state === "blocked");
-  if (shown) return "Phase " + shown.id + " · " + shown.state;
+  if (shown) return "Phase " + shown.id + " · " + (shown.state === "quiet"
+    ? quietLabel(latestActivity((shown.runs || []).map(run => run.activity))) : shown.state);
   const next = phases.find((p) => p.state !== "completed" && p.state !== "skipped");
   if (next) return "Next phase " + next.id;
   return phases.length ? "All phases completed" : null;
@@ -3532,7 +3674,8 @@ function usageRows(view) {
       row.append(bar);
     }
     const parts = usageParts(group);
-    row.append(el("p", "usage-parts", parts.length ? parts.join(" · ") : "no usage reported"));
+    row.append(el("p", "usage-parts", [parts.length ? parts.join(" · ") : "no usage reported",
+      group.partial_subagent_runs ? group.partial_subagent_runs + " missing subagent usage" : ""].filter(Boolean).join(" · ")));
     const input = groupInput(group);
     const output = (group.tokens || {}).output;
     row.title = (isCount(group.total) ? exact(group.total) + " recorded processed tokens"
@@ -3551,16 +3694,17 @@ function usageRows(view) {
  * this task and role), one line per provider and role. A bare pid, a stale
  * record or any other process is never shown as active. */
 function activeRuns(view) {
-  const runs = ((view && view.live) || []).filter(isConfirmedRun);
+  const runs = ((view && view.live) || []).filter(run => isConfirmedRun(run) || isQuietRun(run));
   if (!runs.length) return null;
   const seen = new Map();
   runs.forEach((run) => {
     const key = run.provider + "/" + run.role;
-    if (!seen.has(key) || runTime(run) > runTime(seen.get(key))) seen.set(key, run);
+    if (!seen.has(key) || (isConfirmedRun(run) && !isConfirmedRun(seen.get(key)))
+      || (isConfirmedRun(run) === isConfirmedRun(seen.get(key)) && runTime(run) > runTime(seen.get(key)))) seen.set(key, run);
   });
   const list = el("ul", "active-runs");
   [...seen.values()].forEach((run) => {
-    const item = el("li", null, "Running · " + (PROVIDER_NAMES[run.provider] || run.provider) + " "
+    const item = el("li", null, (isQuietRun(run) ? quietLabel(run.activity) : "Running") + " · " + (PROVIDER_NAMES[run.provider] || run.provider) + " "
       + (run.role_label || run.role) + (run.elapsed_ms != null ? " · " + fmtDuration(run.elapsed_ms) : ""));
     item.dataset.provider = run.provider;
     item.title = run.active.basis + " · run " + run.run_id;
@@ -3575,7 +3719,6 @@ let quotaPayload = null;  // the last /api/quota answer
 let quotaFailure = null;  // why the latest fetch failed, or null
 let quotaAttemptAt = 0;   // Date.now() of the latest fetch attempt
 const QUOTA_POLL_MS = 60000;
-const QUOTA_STALE_S = 150; // a reading this old is shown as not fresh, unless its source says otherwise
 
 function fmtCountdown(ms) {
   const m = Math.max(0, Math.floor(ms / 60000));
@@ -3599,56 +3742,43 @@ function quotaFailureNote(error) {
   return "the companion server could not be reached";
 }
 
-/* pending | unavailable | fresh | stale | expired. A failed fetch never
- * leaves a reading looking fresh, and a passed reset removes the meter. */
-function quotaState(reading) {
-  if (!reading) return quotaFailure ? "unavailable" : "pending";
-  const resetMs = reading.resets_at != null ? reading.resets_at * 1000 : null;
-  if (reading.state === "expired" || (reading.available && resetMs !== null && resetMs <= Date.now())) return "expired";
-  if (!reading.available) return reading.state === "pending" && !quotaFailure ? "pending" : "unavailable";
-  // A source polled less often (Claude /usage: every 5 minutes) says how long its reading stays current.
-  const staleAfter = typeof reading.stale_after_seconds === "number"
-    ? Math.max(QUOTA_STALE_S, reading.stale_after_seconds) : QUOTA_STALE_S;
-  if (quotaFailure || reading.state === "stale" || reading.refresh_error
-      || Date.now() / 1000 - reading.measured_at > staleAfter) return "stale";
-  return "fresh";
-}
-
 function quotaCard(provider, reading) {
   const box = el("article", "quota-card");
   box.dataset.provider = provider.key;
   box.append(el("h3", null, provider.name), el("p", "tagline", provider.label));
-  const state = quotaState(reading);
+  const state = reading?.state || "absent";
   box.dataset.state = state;
   const note = (text) => box.append(el("p", "quiet quota-note", text));
   // What to do about the collector's failure reason (a fetch failure has its own wording).
   const action = () => {
     if (!quotaFailure && reading && reading.action) box.append(el("p", "quiet quota-action", reading.action));
   };
-  if (state === "pending") {
+  if (state === "absent" && (!reading || reading.pending)) {
     note("Checking weekly allowance…");
     return box;
   }
-  if (state === "unavailable") {
+  if (state === "absent" || state === "unreadable") {
     note("Weekly allowance unavailable · " + (quotaFailure || (reading && reading.note) || "no reading"));
     action();
     return box;
   }
-  const last = reading.last_measured_at || reading.measured_at;
+  const last = reading.measured_at;
+  if (reading.primary_error) note("Claude /usage refresh failed · " + reading.primary_error);
   if (state === "expired") {
     note("Weekly window has reset · a new reading is needed");
     // Why no newer reading replaced it, and when the collector tries next: attempt times, not measurements.
-    const why = quotaFailure || reading.refresh_error;
+    const why = !reading.primary_error && reading.refresh_error;
     const next = reading.next_check_at && reading.next_check_at * 1000 > Date.now()
       ? "next check in " + fmtCountdown(reading.next_check_at * 1000 - Date.now())
         + " (" + new Date(reading.next_check_at * 1000).toLocaleTimeString() + ")" : null;
     const status = why ? "not refreshed: " + why + (next ? " · " + next : "") : next || "waiting for the next check";
-    if (last) box.append(el("p", "measured", "Last measured " + epochWhen(last) + " · " + status));
-    else note(status);
-    if (why) action();
+    const detail = el("p", "measured", status);
+    if (last) detail.title = "Previous window measured " + new Date(last * 1000).toLocaleString();
+    box.append(detail);
+    if (why || reading.primary_error) action();
     return box;
   }
-  const remaining = reading.remaining_percent;
+  const remaining = reading.value;
   const big = el("p", "big-number", fmtPercent(remaining));
   big.title = fmtPercent(reading.used_percent) + " used of the weekly window · " + reading.source;
   const meter = el("div", "meter");
@@ -3668,10 +3798,10 @@ function quotaCard(provider, reading) {
     reset.title = "Resets " + new Date(resetMs).toLocaleString();
     box.append(reset);
   }
-  const why = quotaFailure || reading.refresh_error || "no newer reading";
+  const why = reading.refresh_error || "no newer reading";
   box.append(el("p", "measured", state === "fresh" ? "Measured " + epochWhen(last)
     : "Last measured " + epochWhen(last) + " · not refreshed: " + why));
-  if (state === "stale" && reading.refresh_error) action();
+  if (reading.primary_error || (state === "stale" && reading.refresh_error)) action();
   return box;
 }
 
@@ -3679,7 +3809,8 @@ function renderQuota() {
   const providers = quotaPayload && quotaPayload.providers;
   const root = document.getElementById("quota");
   preserveReading(root, () => root.replaceChildren(
-    ...PROVIDERS.map((provider) => quotaCard(provider, providers ? providers[provider.key] : null))));
+    ...PROVIDERS.map((provider) => quotaCard(provider, quotaFailure ? {state: "unreadable", note: quotaFailure}
+      : providers ? providers[provider.key] : null))));
 }
 
 let quotaBusy = false;
@@ -3691,7 +3822,7 @@ async function loadQuota() {
     quotaPayload = await api("/api/quota");
     quotaFailure = null;
   } catch (error) {
-    // The last payload stays, shown as stale with its own measured time.
+    // Without a server classification for this refresh, withhold the percentage.
     quotaFailure = quotaFailureNote(error);
   } finally {
     quotaBusy = false;
@@ -3703,7 +3834,7 @@ async function loadQuota() {
 // is still pending, otherwise only when the last ask is a minute old.
 function quotaPending() {
   const providers = quotaPayload && !quotaFailure ? quotaPayload.providers || {} : {};
-  return Object.values(providers).some((reading) => reading && reading.state === "pending");
+  return Object.values(providers).some((reading) => reading?.pending);
 }
 function quotaDue() {
   return quotaPending() || Date.now() - quotaAttemptAt >= QUOTA_POLL_MS;
@@ -3716,11 +3847,13 @@ function execState(view, card, recordsRead) {
   if (!recordsRead) return { state: "unknown", text: "Execution status unknown · run records could not be read" };
   const live = (view && view.live) || [];
   const running = live.filter(isConfirmedRun).length;
+  const quiet = live.filter(isQuietRun);
   const interrupted = live.filter((r) => r.state === "interrupted").length;
-  const unconfirmed = live.length - running - interrupted;
+  const unconfirmed = live.length - running - interrupted - quiet.length;
   const plural = (n, word) => n + " " + word + (n === 1 ? "" : "s");
   if (running) return { state: "running", text: "Agent running · confirmed by its recorder"
     + (unconfirmed ? " · " + plural(unconfirmed, "other run") + " cannot be confirmed" : "") };
+  if (quiet.length) return { state: "quiet", text: quietLabel(latestActivity(quiet.map(run => run.activity))) };
   if (unconfirmed) return { state: "unconfirmed", text: "Cannot confirm an agent is running · "
     + plural(unconfirmed, "run") + " without recorder confirmation" };
   if (interrupted) return { state: "interrupted", text: "Interrupted · no agent confirmed running" };
@@ -3795,6 +3928,8 @@ const executionLog = {task: null, workflow: null, node: null, body: null, summar
 function executionConsole(id) {
   id = String(id);
   if (executionLog.task !== id) {
+    logReadHealth = {};
+    showReadHealth();
     Object.assign(executionLog, {task:id, workflow:null, manual:null, pending:null, pages:[], follow:true, queued:null});
     executionLog.generation++;
     const node = el("details", "execution-log");
@@ -3850,6 +3985,10 @@ async function refreshExecutionLog(mode = "latest", fromScroll = false) {
   try {
     const data = await request;
     if (generation !== log.generation || task !== log.task || String(data.task_id) !== task) return;
+    if (inspectId === null && activeTab === "observability") {
+      logReadHealth = data.read_health || {};
+      showReadHealth();
+    }
     if (data.reset) {
       log.pages = []; log.follow = true;
       log.note.textContent = "Captured history changed; refreshing available output…";
@@ -3865,8 +4004,9 @@ async function refreshExecutionLog(mode = "latest", fromScroll = false) {
     log.node.open = log.manual === null ? log.running : log.manual;
     const seconds = data.elapsed_seconds;
     const elapsed = Number.isFinite(seconds) ? " · " + Math.floor(seconds / 60) + "m " + seconds % 60 + "s" : "";
-    log.summary.textContent = "Execution log · " + (data.status || "Unknown") + elapsed;
-    log.note.textContent = data.notice || "Captured output · untimestamped output grouped by phase";
+    const status = data.running && data.activity?.state !== "fresh" ? quietLabel(data.activity) : data.status;
+    log.summary.textContent = "Execution log · " + (status || "Unknown") + elapsed;
+    log.note.textContent = "Captured output · untimestamped output grouped by phase";
     // Poll status while reading, but keep the frozen history window and its scroll anchor.
     if (mode === "latest" && log.pages.length && (!log.follow || log.pages.at(-1)?.newer)) return;
     if (mode === "older") { log.pages.unshift(data); log.pages = log.pages.slice(0, 3); }
@@ -3988,14 +4128,21 @@ function showRunningCount(views, cards = [], progressRead = true) {
     return;
   }
   const n = runningTasks(views).length;
+  const quiet = views.filter(view => view.live.some(isQuietRun) && !view.live.some(isConfirmedRun)).length;
+  if (!n && !quiet && readHealth["run records"]) {
+    node.dataset.state = "unknown";
+    node.textContent = "Activity could not be confirmed";
+    return;
+  }
   if (!n && !progressRead) {
     node.dataset.state = "unknown";
     node.textContent = "Task progress unavailable · board could not be read";
     return;
   }
   const inProgress = cards.filter(card => card.board?.stage === "In Progress" && !["DONE", "CANCELLED"].includes(card.status)).length;
-  node.dataset.state = n ? "running" : inProgress ? "progress" : "idle";
+  node.dataset.state = n ? "running" : quiet ? "quiet" : inProgress ? "progress" : "idle";
   node.textContent = n ? n + " task" + (n === 1 ? "" : "s") + " with confirmed running activity"
+    : quiet ? quiet + " task" + (quiet === 1 ? "" : "s") + " with quiet recorders"
     : inProgress ? inProgress + " task" + (inProgress === 1 ? "" : "s") + " in progress"
     : "No task currently in progress";
 }
@@ -4042,7 +4189,7 @@ function renderObservability() {
   const current = obsSelection !== null ? pick(obsSelection, "selected")
     : completedId !== null ? pick(completedId, "completed") : null;
   // After a failed read, emptiness proves nothing; the notes say what failed.
-  const emptyText = stale || !recordsRead ? null : views.length ? "No task is running or In Progress."
+  const emptyText = stale || !recordsRead || readHealth["run records"] ? null : views.length ? "No task is running or In Progress."
     : "Nothing is running or in progress, and no runs are recorded yet.";
   renderOverview(document.getElementById("overview"), current, notes, recordsRead, emptyText);
 }
@@ -4056,11 +4203,14 @@ document.getElementById("task-select").addEventListener("change", (event) => {
 
 /* System state comes from the orchestration controller, never historical run snapshots. */
 function runState(views, board = null) {
-  const control = board?.queue?.orchestration || controllerStatus;
-  if (!control) return { state: "unknown", text: "Status unknown", title: "Orchestration status could not be read." };
+  const reported = board?.queue?.orchestration || controllerStatus;
+  const control = reported?.reading ? reported.reading.value : reported;
+  if (!control || (reported.reading && reported.reading.state !== "fresh")) {
+    return { state: "unknown", text: "Status unknown", title: "Orchestration status could not be read." };
+  }
   if (control.state === "stopping") return { state: "unconfirmed", text: "Stopping…", title: "Waiting for managed workers to stop." };
   if (["paused", "stopped"].includes(control.state)) return { state: "paused", text: "Paused", title: "Automated orchestration is paused. Direct sessions remain available." };
-  if (control.system_state === "running") return { state: "running", text: "Running", title: "Managed workflow activity is in progress." };
+  if (control.system_state === "running") return { state: "running", text: "Workflow active", title: "Managed coordinator or worker activity is in progress." };
   if (control.system_state === "ready") return { state: "idle", text: "Ready", title: "Orchestration is enabled." };
   return { state: "unknown", text: "Status unknown", title: "The controller has not reported its current system state." };
 }
@@ -4099,6 +4249,14 @@ async function refreshObservability() {
   const meta = document.getElementById("obs-meta");
   const [obs, board] = await Promise.allSettled([api("/api/observability"), api("/api/board")]);
   if (tourDialog.open) return;
+  if (inspectId === null && activeTab === "observability") {
+    const current = obs.status === "fulfilled" ? obs.value : board.status === "fulfilled" ? board.value : null;
+    if (current) {
+      readHealth = current.read_health || {};
+      sensorHealth = current.sensor_health || {};
+    }
+    showReadHealth();
+  }
   showRunState(obsViews(obs), board.status === "fulfilled" ? board.value : null);
   // Keep selection through failed reads, but never retain an earlier live-activity
   // claim as current when its source could not be refreshed.
@@ -5320,7 +5478,8 @@ function reportSummary(report, view, card, lastReview) {
   else if (card?.status === "CANCELLED") state = "Cancelled. Previous execution remains in history.";
   else if (phase && (phase.workflow || phase.queue)) state = phaseLine(phase);
   else if (live.length) state = live.some(isConfirmedRun) ? "Execution is running, confirmed by the recorder."
-    : "Execution liveness is uncertain; no new result is established.";
+    : live.some(isQuietRun) ? quietLabel(latestActivity(live.filter(isQuietRun).map(run => run.activity)))
+      : "Execution liveness is uncertain; no new result is established.";
   else if (current?.active) state = current.label + ".";
   else if (card?.board?.stage === "In Progress") state = "In progress; no model run is currently confirmed.";
   else if (!(report.runs || []).length || previousDefinition) state = "Not started for the current definition. Earlier recorded work, if any, remains below.";
@@ -5406,6 +5565,7 @@ function cycleMetrics(metrics) {
   return "Wall-clock " + duration(m.wall_ms) + " · Recorded model-run duration " + duration(m.model_duration_ms)
     + " · Processed tokens " + (isCount(m.processed_tokens) ? exact(m.processed_tokens) : "Not recorded")
     + " (includes cached input) · " + (m.model_runs ?? "Not recorded") + " recorded model runs"
+    + (m.partial_subagent_runs ? " · " + m.partial_subagent_runs + " missing subagent usage" : "")
     + (m.measured_duration_runs < m.model_runs || m.measured_token_runs < m.model_runs ? " · Some measurements not recorded" : "");
 }
 
@@ -5425,35 +5585,43 @@ function reportDownloads(report, card) {
   feedback.setAttribute("role", "status");
   const logs = el("button", "ghost small download-logs", "Download logs");
   logs.type = "button"; logs.disabled = reportDownloadsBusy.has(id);
-  logs.addEventListener("click", async () => {
+  const raw = el("button", "ghost small download-evidence", "Download with raw evidence");
+  raw.type = "button"; raw.disabled = logs.disabled;
+  raw.title = "Includes task-owned private logs and screenshots. Review before sharing.";
+  async function download(expanded) {
     if (reportDownloadsBusy.has(id)) return;
-    reportDownloadsBusy.add(id); logs.disabled = true;
+    reportDownloadsBusy.add(id); logs.disabled = raw.disabled = true;
     feedback.textContent = "Preparing evidence ZIP…";
     let message;
     try {
-      const response = await fetch("/api/inspect/" + encodeURIComponent(id) + "/logs.zip");
+      const response = await companionFetch("/api/inspect/" + encodeURIComponent(id) + "/logs.zip"
+        + (expanded ? "?include_evidence=1" : ""));
       if (!response.ok) throw new Error("Server returned " + response.status);
       const blob = await response.blob();
       if (!blob.size || !response.headers.get("content-type")?.includes("application/zip")) throw new Error("No usable ZIP returned");
-      saveReportBlob(blob, "Harmony-Task-" + id + "-logs.zip");
+      saveReportBlob(blob, "Harmony-Task-" + id + (expanded ? "-raw-evidence.zip" : "-logs.zip"));
       const missing = Number(response.headers.get("X-Harmony-Unavailable-Records") || 0);
-      message = "Logs download ready." + (missing ? " The manifest lists " + missing + " unavailable records." : " Evidence manifest included.");
+      message = "Logs download ready." + (expanded ? " Review private evidence before sharing." : " Raw evidence excluded.")
+        + (missing ? " The manifest lists " + missing + " unavailable records." : "");
     } catch (error) { message = "Download failed: " + error.message + ". Retry; no workflow action was taken."; }
     finally {
-      reportDownloadsBusy.delete(id); reportDownloadResults.set(id, message); logs.disabled = false;
+      reportDownloadsBusy.delete(id); reportDownloadResults.set(id, message); logs.disabled = raw.disabled = false;
       document.querySelectorAll('.report-downloads[data-task="' + id + '"] .download-feedback').forEach(n => { n.textContent = message; });
     }
-  });
-  const copy = el("button", "ghost small copy-report", "Copy report"); copy.type = "button";
+  }
+  logs.addEventListener("click", () => download(false));
+  raw.addEventListener("click", () => download(true));
+  const copy = el("button", "ghost small copy-report", "Copy full report"); copy.type = "button";
+  copy.title = "Includes collapsed private report details. Review before sharing.";
   copy.addEventListener("click", async () => {
     const clone = group.closest(".execution-report")?.cloneNode(true);
     clone?.querySelectorAll("button, .download-feedback").forEach(n => n.remove());
     clone?.querySelectorAll("h3, h4, h5, p, li, pre, summary").forEach(n => n.append(document.createTextNode("\n")));
     const snapshot = (clone?.textContent || "").replace(/\n{3,}/g, "\n\n");
-    try { await navigator.clipboard.writeText(snapshot); feedback.textContent = "Report copied, including collapsed content. Full underlying logs are in the ZIP."; }
-    catch (_) { feedback.textContent = "Copy failed. Use Download logs for the complete evidence bundle."; }
+    try { await navigator.clipboard.writeText(snapshot); feedback.textContent = "Report copied, including collapsed content. Review before sharing."; }
+    catch (_) { feedback.textContent = "Copy failed. Use Download logs for a summary."; }
   });
-  group.append(logs, copy, feedback); return group;
+  group.append(logs, raw, copy, feedback); return group;
 }
 
 function renderExecutionReport(report, view, card, {example = false} = {}) {
@@ -5531,7 +5699,9 @@ function renderExecutionReport(report, view, card, {example = false} = {}) {
   if (!(report.runs || []).length) section.append(el("p", "hint", "No model-run record is available. This does not imply a failed test or review."));
   const total = report.accounting?.task_processed_tokens;
   const reconciled = el("p", "hint report-accounting", "Recorded task usage: " + (isCount(total) ? exact(total) : "Not recorded")
-    + " processed tokens · Observability attribution, grouped by exact run ID. Missing measurements remain unknown.");
+    + " processed tokens"
+    + (report.accounting?.partial_subagent_runs ? " · " + report.accounting.partial_subagent_runs + " missing subagent usage" : "")
+    + " · Observability attribution, grouped by exact run ID. Missing measurements remain unknown.");
   reconciled.dataset.processedTokens = isCount(total) ? String(total) : "unknown";
   section.append(reconciled);
   const totals = el("p", "cycle-metrics", cycleMetrics({...report.accounting, processed_tokens:total, measured_token_runs:report.accounting?.model_runs}));
@@ -5982,7 +6152,14 @@ async function loadInspect({ poll = false } = {}) {
   try {
     const cardRead = api("/api/board/" + path);
     const obsRead = api("/api/observability/" + path);
-    const probe = Promise.all([cardRead, obsRead]).then(([b, o]) => JSON.stringify([b.card, o.task, o.live])).catch(() => null);
+    const probe = Promise.all([cardRead, obsRead]).then(([b, o]) => {
+      if (id === inspectId && !tourDialog.open) {
+        readHealth = o.read_health || {};
+        sensorHealth = o.sensor_health || {};
+        showReadHealth();
+      }
+      return JSON.stringify([b.card, o.task, o.live, o.read_health]);
+    }).catch(() => null);
     // Historical reports are loaded once; only changed card/run metadata requests fresh evidence.
     if (poll && body.dataset.task === id) {
       const key = await probe.catch(() => null);
@@ -6011,6 +6188,8 @@ async function loadInspect({ poll = false } = {}) {
     const [obs, board, execution, ready, queueRead] = await Promise.allSettled([obsRead,
       cardRead, api("/api/inspect/" + path), api("/api/tasks/" + path + "/readiness"), api("/api/queue?read_only=1")]);
     if (id !== inspectId || tourDialog.open) return;
+    logReadHealth = execution.status === "fulfilled" ? execution.value.report?.read_health || {} : {};
+    showReadHealth();
     const pollKey = await probe.catch(() => null);
     const completeRead = [obs, board, execution, ready, queueRead].every(result => result.status === "fulfilled");
     // A failed dependency invalidates the unchanged-content shortcut: reconnect
@@ -6172,9 +6351,11 @@ async function loadMcpStatus() {
   const node = document.getElementById("mcp-state");
   const label = document.getElementById("mcp-state-text");
   try {
-    const response = await fetch("/api/mcp-status", { signal: controller.signal, cache: "no-store" });
+    const response = await companionFetch("/api/mcp-status", { signal: controller.signal, cache: "no-store" });
     if (!response.ok) throw new Error("MCP status unavailable");
     const status = await response.json();
+    showCompanionBuild(status);
+    if (status.heartbeat?.state === "expired") status.state = "disconnected";
     const labels = { connected: "MCP connected", disconnected: "MCP disconnected", unverified: "MCP not verified" };
     if (!labels[status.state]) throw new Error("Invalid MCP status");
     node.dataset.state = status.state;
@@ -6235,9 +6416,6 @@ async function refreshLiveViews(retry) {
   loadProjects();
   // A failed read is a health signal, not a latch disabling future polls.
   // The existing interval retries current views after transport/server recovery.
-  if (activeTab === "kanban") {
-    for (const node of lanesEl.querySelectorAll("[data-elapsed-start]")) showTaskElapsed(node, node.dataset.elapsedStart);
-  }
   const pending = [loadOrchestration()];
   loadMcpStatus();
   loadSetup(false, true);

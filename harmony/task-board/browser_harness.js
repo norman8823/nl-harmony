@@ -271,6 +271,9 @@ async function main() {
         await waitFor(loaded("/__seed"));
         await evaluate("localStorage.clear()");
         await evaluate(`Object.entries(${JSON.stringify(step.storage || {})}).forEach(([k, v]) => localStorage.setItem(k, v))`);
+        if (input.operatorAccess) {
+          await evaluate(`localStorage.setItem("harmony-companion-access", ${JSON.stringify(input.operatorAccess)})`);
+        }
         // A delivery page can be "/" (not only a hash like "#kanban").
         // origin + "/" + "/" navigated to // and made loaded("/") time out on a healthy app.
         const destination = new URL(step.goto || "/", origin + "/");

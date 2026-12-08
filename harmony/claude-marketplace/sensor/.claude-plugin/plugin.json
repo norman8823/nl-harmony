@@ -1,0 +1,6 @@
+{
+  "name": "harmony-telemetry",
+  "version": "1.0.0",
+  "description": "Writes local, counter-only Claude telemetry for Harmony Companion",
+  "author": {"name": "Harmony"}
+}

@@ -91,7 +91,8 @@ def test_result(output, *, failed=False):
     return None
 
 
-def extract_run(record):
+def extract_run(record, *, health=None):
+    from harmony.observability_freshness import note_failure
     run = {key: record.get(key) for key in ("run_id", "role", "provider", "started_at", "ended_at")}
     run.update(model=record.get("model") or {}, outcome=record.get("outcome") or {},
                actions=[], messages=[], checks=[], issues=[], evidence=[], gaps=[])
@@ -183,10 +184,12 @@ def extract_run(record):
                     run["issues"].append({"text": text(error.get("message") if isinstance(error, dict) else error or event.get("message")), "source": ref})
         run["evidence"].append({"path": stream, "label": "Captured execution stream"})
     except (OSError, UnicodeError):
+        note_failure(health, "logs")
         run["gaps"].append("Captured execution stream cannot be read; metadata alone does not verify work.")
     if any("[Excerpt truncated]" in str(a.get("output", "")) for a in run["actions"]):
         run["gaps"].append("Long command output is excerpted; consult the captured stream for the full output.")
     if malformed:
+        note_failure(health, "logs", malformed)
         run["gaps"].append(f"{malformed} malformed stream lines were skipped.")
     run["narrative"] = run["messages"][-1] if run["messages"] else None
     if not run["narrative"]:
@@ -218,7 +221,8 @@ def build_report(workflow, runs_dir, task_id):
         raise ValueError("invalid task id")
     ticket_path = workflow / "tickets" / f"{task_id}.json"
     ticket = read_object(ticket_path) or {}
-    records, skipped = run_observability.load_task_records(runs_dir, task_id) if runs_dir else ([], [])
+    health = {}
+    records, skipped = run_observability.load_task_records(runs_dir, task_id, health=health) if runs_dir else ([], [])
     owned_ids, owned_paths = _recorder_ownership(records, skipped, runs_dir, task_id) if runs_dir else (set(), set())
     scoped = []
     for record in records:
@@ -229,7 +233,7 @@ def build_report(workflow, runs_dir, task_id):
         if rid not in owned_ids or not _owned_recorder_path(runs_dir, record.get("stream_path"), task_id, rid, owned_ids=owned_ids, owned_paths=owned_paths):
             record["stream_path"] = None
         scoped.append(record)
-    runs = [extract_run(r) for r in sorted(scoped, key=lambda r: (_time_key(r.get("started_at")), r.get("run_id") or ""))]
+    runs = [extract_run(r, health=health) for r in sorted(scoped, key=lambda r: (_time_key(r.get("started_at")), r.get("run_id") or ""))]
     # Reuse Observability's own provider-aware attribution and duration logic.
     # A run can have several model rows; its exact ID groups that partition once.
     summary = run_observability.summarize_task(records, task_id, skipped=skipped)
@@ -238,9 +242,11 @@ def build_report(workflow, runs_dir, task_id):
     task_groups = run_observability.aggregate_attribution(rows, ())
     accounting = {
         "runs": {run["run_id"]: {"duration_ms": run["duration_ms"],
-                                 "processed_tokens": groups[run["run_id"]]["total"]}
+                                 "processed_tokens": groups[run["run_id"]]["total"],
+                                 "partial_subagent_runs": groups[run["run_id"]]["partial_subagent_runs"]}
                  for run in summary["runs"]},
         "task_processed_tokens": task_groups[0]["total"] if task_groups else None,
+        "partial_subagent_runs": summary["tokens"]["partial_subagent_runs"],
         "basis": summary["attribution"]["basis"],
     }
     previous_rules = []
@@ -338,7 +344,7 @@ def build_report(workflow, runs_dir, task_id):
             "acceptance_criteria": ticket.get("acceptance_criteria"), "blocker": ticket.get("blocker"),
             "runs": runs, "cycles": cycles, "changes": changes, "checks": checks, "reviews": reviews, "accounting": accounting,
             "current": current, "completion": current["completion"], "verification": current["verification"],
-            "gaps": gaps, "skipped_records": skipped,
+            "gaps": gaps, "skipped_records": skipped, "read_health": health,
             "records": {"ticket": {"path": str(ticket_path), "data": ticket or None},
                         "checkpoint": {"path": str(checkpoint_path), "data": checkpoint,
                                        "metadata_problem": metadata_problem,
@@ -531,11 +537,12 @@ def workflow_projection(workflow, runs_dir, task_id, ticket, runs, accounting):
         measured = [accounting['runs'].get(i, {}) for i in ids]
         durations = [m['duration_ms']['value'] for m in measured if isinstance(m.get('duration_ms', {}).get('value'), (int, float))]
         tokens = [m['processed_tokens'] for m in measured if isinstance(m.get('processed_tokens'), (int, float))]
+        missing = sum(m.get('partial_subagent_runs', 0) for m in measured)
         cycle['metrics'] = {'wall_ms': _elapsed(cycle.get('started_at'), cycle.get('ended_at')),
             'wall_basis': 'recorded claim start to workflow end, including validation and waiting',
             'model_duration_ms': sum(durations) if durations else None, 'model_runs': len(ids),
-            'measured_duration_runs': len(durations), 'processed_tokens': sum(tokens) if tokens else None,
-            'measured_token_runs': len(tokens)}
+            'measured_duration_runs': len(durations), 'processed_tokens': sum(tokens) if tokens and not missing else None,
+            'measured_token_runs': len(tokens), 'partial_subagent_runs': missing}
         # Provider payloads already live once in report.runs. Cycles retain
         # stable references rather than doubling transcripts in every response.
         run_ids = {run['run_id'] for run in runs}
@@ -552,26 +559,38 @@ assignment = re.compile(r'(?i)(?<![a-z0-9_])([a-z0-9_]*?(?:api[_-]?key|token|pas
 quoted_assignment = re.compile(r"""(?i)(?<![a-z0-9_])(["']?[a-z0-9_]*?(?:api[_-]?key|token|password|secret|authorization|secret[_-]?access[_-]?key)["']?\s*[:=]\s*)(["'])(?:\\.|(?!\2)[^\\\r\n])*\2""")
 authorization = re.compile(r'(?i)(\bAuthorization\s*:\s*)(?:Basic|Bearer|Token)\s+[A-Za-z0-9._~+/=-]+')
 private_key = re.compile(r'-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?-----END [^-]*PRIVATE KEY-----')
-def scrub_evidence_string(value):
+def _scrub_known_forms(value):
     value = private_key.sub('[REDACTED PRIVATE KEY]', value)
     value = quoted_assignment.sub(r'\1\2[REDACTED]\2', value)
     return authorization.sub(r'\1[REDACTED CREDENTIAL]', assignment.sub(r'\1[REDACTED]', token.sub('[REDACTED CREDENTIAL]', value)))
+
+
+def scrub_evidence_string(value):
+    # Scrub BEFORE truncation/line splitting, including multiline PEM secrets.
+    # Incomplete streams can end inside a quoted credential or a PEM block.
+    value = re.sub(r'-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)', '[REDACTED PRIVATE KEY]', value)
+    value = re.sub(r"""(?i)(?<![a-z0-9_])(["']?[a-z0-9_]*?(?:api[_-]?key|token|password|secret|authorization|secret[_-]?access[_-]?key)["']?\s*[:=]\s*)(["'])(?:\\.|(?!\2)[\s\S])*(?:\2|$)""", r'\1[REDACTED]', value)
+    value = re.sub(r'(?im)(\b(?:set-cookie|cookie)\s*:\s*)[^\r\n]+', r'\1[REDACTED]', value)
+    text = _scrub_known_forms(value)
+    text = re.sub(r'(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*://)[^/\s@]*@', r'\1[REDACTED]@', text)
+    text = re.sub(r'\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b', '[REDACTED JWT]', text)
+    text = re.sub(r'\b(?:AKIA|ASIA)[A-Z0-9]{16}\b', '[REDACTED CREDENTIAL]', text)
+    return text
+
+
 def scrub_evidence(value):
     if isinstance(value, dict):
-        if value.get('type') in ('thinking', 'redacted_thinking', 'reasoning') or value.get('channel') == 'analysis':
+        if value.get('type') in ('thinking', 'redacted_thinking', 'reasoning') or value.get('channel') in ('analysis', 'reasoning'):
             return {'type': 'redacted_private_reasoning'}
-        return {k: '[REDACTED]' if (secret_key.fullmatch(k) and k != 'binding_token') or k in ('encrypted_content', 'signature')
+        return {scrub_evidence_string(k): '[REDACTED]' if secret_key.fullmatch(k) or
+                re.search(r'(?i)(?:cookie|credential|signature|encrypted_content)', k)
                 else scrub_evidence(v) for k, v in value.items()}
     if isinstance(value, list):
         return [scrub_evidence(v) for v in value]
     return scrub_evidence_string(value) if isinstance(value, str) else value
 
-def export_bundle(workflow, runs_dir, task_id):
-    """ZIP of task-owned canonical records and retained evidence, with explicit omissions.
-
-    Uses the same record selection as Inspect. Never follows arbitrary ticket paths,
-    invokes tools or rewrites records. Existing recorder argv redaction is retained.
-    """
+def export_bundle(workflow, runs_dir, task_id, *, include_evidence=False):
+    """Export diagnostic outcomes by default, with task-owned evidence by explicit request."""
     import hashlib
     import io
     import zipfile
@@ -579,6 +598,38 @@ def export_bundle(workflow, runs_dir, task_id):
         raise ValueError('invalid task id')
     workflow = Path(workflow).resolve()
     runs_dir = Path(runs_dir).resolve() if runs_dir else None
+    if not include_evidence:
+        def record(directory):
+            path = workflow / directory / f"{task_id}.json"
+            return {} if path.is_symlink() or path.parent.is_symlink() else read_object(path) or {}
+
+        ticket, ledger, graph = (record(d) for d in ("tickets", "executions", "graphs"))
+        completion = ticket.get("status")
+        checks, history, nodes = (ledger.get("validation_runs"), ledger.get("history"), graph.get("nodes"))
+        checks = checks if isinstance(checks, list) else []
+        history = history if isinstance(history, list) else []
+        nodes = nodes if isinstance(nodes, list) else []
+        review_nodes = [n for n in nodes if isinstance(n, dict) and n.get("type") == "review"]
+        summary = {
+            "task_id": task_id,
+            "completed": completion == "DONE",
+            "cancelled": completion == "CANCELLED",
+            "recorded_validation_collections": len(checks),
+            "passed_validation_collections": sum(isinstance(check, dict) and check.get("outcome") == "passed"
+                                                 for check in checks),
+            "recorded_review_outcomes": [n["outcome"] for n in review_nodes if n.get("outcome") in ("pass", "fail")],
+            "recorded_workflow_cycles": len(history) + isinstance(ledger.get("active"), dict),
+        }
+        output = io.BytesIO()
+        data = json.dumps(summary, indent=2).encode()
+        manifest = {"kind": "harmony-task-evidence-bundle/v1", "task_id": task_id, "mode": "summary",
+                    "files": [{"path": "summary.json", "export_bytes": len(data),
+                               "sha256": hashlib.sha256(data).hexdigest()}], "unavailable": [],
+                    "note": "Raw logs, screenshots, file paths and free-form task records are excluded."}
+        with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("summary.json", data)
+            archive.writestr("manifest.json", json.dumps(manifest, indent=2))
+        return output.getvalue(), manifest
     candidates = {}
     owned_ids, owned_paths = set(), set()
     omissions = []
@@ -670,7 +721,8 @@ def export_bundle(workflow, runs_dir, task_id):
             omissions.append({'source': target, 'reason': 'referenced outside this task export; not read'})
     scrub, scrub_string = scrub_evidence, scrub_evidence_string
     output = io.BytesIO()
-    manifest = {'kind': 'harmony-task-evidence-bundle/v1', 'task_id': task_id, 'files': [], 'unavailable': omissions,
+    manifest = {'kind': 'harmony-task-evidence-bundle/v1', 'task_id': task_id, 'mode': 'expanded',
+                'files': [], 'unavailable': omissions,
                 'incomplete_run_diagnostics': skipped,
                 'limits': {'per_file_bytes': 64 * 1024 * 1024, 'total_source_bytes': 256 * 1024 * 1024},
                 'note': 'Canonical task/run IDs and paths are retained. Credential-like content and private reasoning are redacted; no model or tests ran.'}
@@ -678,6 +730,9 @@ def export_bundle(workflow, runs_dir, task_id):
     with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
         for source, (path, name) in sorted(candidates.items()):
             try:
+                if scrub_string(name) != name:
+                    omissions.append({'reason': 'credential-like archive path; file not included'})
+                    continue
                 size = path.stat().st_size
                 if size > manifest['limits']['per_file_bytes'] or total + size > manifest['limits']['total_source_bytes']:
                     omissions.append({'source': source, 'reason': 'export byte limit; file not included', 'bytes': size})
@@ -689,7 +744,7 @@ def export_bundle(workflow, runs_dir, task_id):
                     data = raw
                 else:
                     decoded = raw.decode('utf-8')
-                    if path.suffix == '.json':
+                    if path.suffix.lower() == '.json':
                         try:
                             original = json.loads(decoded); cleaned = scrub(original); redacted = cleaned != original
                             data = (json.dumps(cleaned, ensure_ascii=False, indent=2) + '\n').encode()
@@ -697,7 +752,7 @@ def export_bundle(workflow, runs_dir, task_id):
                             data = b'{"unavailable":"Malformed JSON; original retained on disk"}\n'
                             redacted = True
                             omissions.append({'source': source, 'reason': 'malformed JSON could not be safely inspected; placeholder included'})
-                    elif path.suffix == '.jsonl':
+                    elif path.suffix.lower() == '.jsonl':
                         lines = []
                         for line in decoded.splitlines():
                             try:
@@ -715,5 +770,6 @@ def export_bundle(workflow, runs_dir, task_id):
                     'redacted_or_normalized': data != raw, 'truncated': False})
             except (OSError, UnicodeError) as exc:
                 omissions.append({'source': source, 'reason': type(exc).__name__ + ': record unavailable'})
+        manifest = scrub(manifest)
         archive.writestr('manifest.json', json.dumps(manifest, indent=2))
     return output.getvalue(), manifest

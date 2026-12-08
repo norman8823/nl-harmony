@@ -24,6 +24,18 @@ class Access(unittest.TestCase):
         with contextlib.chdir(self.root):
             return wr.inspect(self.spec, collect=True)
 
+    def test_claude_preflight_checks_the_exact_readiness_command_on_the_actual_role(self):
+        settings = {"worker_readiness": 1, "roles": {role: {"provider": "claude"} for role in te.ROLES}}
+        with mock.patch.object(te, "build_invocation", return_value=["claude", "--allowedTools", "Bash(other)"]):
+            result = wr.before_model(None, "writer", settings, self.spec)
+            self.assertEqual(result["checks"][0]["id"], "readiness-command")
+            self.assertFalse(result["ok"])
+        command = f"Bash({te.worker_readiness_command()})"
+        with mock.patch.object(te, "build_invocation", return_value=["claude", "--allowedTools", command]):
+            result = wr.before_model(None, "writer", settings, self.spec)
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["checks"][0]["state"], "unknown")
+
     def test_checkpoint_evidence_or_command_unavailable_holds_before_import(self):
         for name in ("checkpoint.json", "evidence.json"):
             with self.subTest(name=name), mock.patch.object(wr, "_run") as run:

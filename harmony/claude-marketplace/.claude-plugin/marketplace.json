@@ -1,0 +1,5 @@
+{
+  "name": "harmony-local",
+  "owner": {"name": "Harmony"},
+  "plugins": [{"name": "harmony-telemetry", "source": "./sensor", "description": "Local Claude usage and liveness for Harmony"}]
+}

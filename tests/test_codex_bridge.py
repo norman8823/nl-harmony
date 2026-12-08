@@ -117,7 +117,7 @@ class CodexBridgeTests(unittest.TestCase):
         self.assertTrue(results[0]["created"])
         self.assertFalse(results[1]["created"])
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(f"http://127.0.0.1:{record['port']}/api/board") as response:
+        with opener.open(codex_bridge.companion_request(record, "/api/board")) as response:
             board = json.load(response)
         self.assertEqual(len(board["cards"]), 1)
         self.assertEqual(board["cards"][0]["id"], results[0]["task_id"])

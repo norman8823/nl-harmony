@@ -330,7 +330,7 @@ function snapshot() {
   const out = { snapshots: {}, errors };
   try {
     // app.js is strict, so its functions stay inside this eval; expose the loaders for {eval} steps.
-    window.eval(input.script + "\n;window.__app = { refreshExecutionLog, load, refreshLive, loadOrchestration, loadInspect, loadObservability, loadQuota, quotaReset: () => { quotaAttemptAt = 0; } };");
+    window.eval(input.script + "\n;window.__app = { api, refreshExecutionLog, load, refreshLive, loadOrchestration, loadInspect, loadObservability, loadQuota, quotaReset: () => { quotaAttemptAt = 0; } };");
     await sleep(60);
     for (const step of input.steps || []) {
       if (step.waitFor) {

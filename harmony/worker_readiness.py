@@ -327,6 +327,13 @@ def before_model(board, role, settings, spec):
     Claude-only installations rely on the mandatory actual worker command.
     """
     from harmony import task_execution as te
+    if settings.get("worker_readiness") == VERSION and settings["roles"][role]["provider"] == "claude":
+        invocation = te.build_invocation(role, settings)
+        command = f"Bash({te.worker_readiness_command()})"
+        if "--allowedTools" not in invocation or command not in invocation[invocation.index("--allowedTools") + 1:]:
+            return {"ok": False, "basis": "configured Claude role invocation",
+                    "checks": [{"id": "readiness-command", "state": "problem",
+                                "detail": "The configured role does not authorize the exact readiness command."}]}
     missing = set(spec.get("requires", [])) - {p["kind"] for p in spec.get("probes", [])}
     if missing:
         return {"ok": False, "basis": "selected harness dependency contract",

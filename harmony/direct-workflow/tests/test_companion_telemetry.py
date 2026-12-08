@@ -210,8 +210,8 @@ class ClaudeTelemetry(unittest.TestCase):
 
         t.feed(CLAUDE_EVENTS[-1], "2026-10-08T20:10:01Z")
         final = t.snapshot()
-        self.assertFalse(final["cumulative"]["provisional"])
-        self.assertEqual(final["cumulative"]["output"], 77)  # the result's usage, as reported
+        self.assertTrue(final["cumulative"]["provisional"])
+        self.assertEqual(final["cumulative"]["output"], 77)  # deduplicated main and child stream usage
         self.assertEqual(final["context"]["window"], 200000)
         self.assertEqual(final["context"]["percent"], round(100 * 23887 / 200000, 1))
         self.assertEqual(final["phase"], "done")
@@ -362,7 +362,7 @@ class UsageBreakdown(unittest.TestCase):
         self.assertEqual(claude_total, obs._total(records[1]["tokens"]))
         self.assertEqual(sum(g["total"] for g in rows.values()),
                          summary["tokens"]["processed_input"] + summary["tokens"]["output"])
-        self.assertIn("not attributed separately", summary["attribution"]["subagents"])
+        self.assertIn("main and subagent usage once", summary["attribution"]["subagents"])
 
     def test_cached_share_uses_each_providers_own_input(self):
         claude = {"uncached_input": 10, "cache_creation_input": 90, "cached_input": 900, "output": 1}

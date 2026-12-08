@@ -52,8 +52,9 @@ class FirstRunPage(KickoffFixture):
         command = "python3 -B -m unittest discover"
         preparation = {"project_path": str(self.repo), "expected_revision": before["board"]["revision"] + 1,
                        "validation_checks": [{"argv": command.split(), "cwd": "."}]}
+        agent_headers = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + self.httpd.agent_token}
         agent_prepare = ("fetch('/api/tasks/5/definition/prepare', {method:'POST', "
-                         "headers:{'Content-Type':'application/json'}, body:" + json.dumps(json.dumps(preparation))
+                         "headers:" + json.dumps(agent_headers) + ", body:" + json.dumps(json.dumps(preparation))
                          + "}).then(async r => {if (!r.ok) throw Error(await r.text())})")
         link = '#lanes .lane[data-stage="Blocked"] .card[data-id="5"] .inspect'
         steps = [
@@ -115,7 +116,8 @@ class FirstRunPage(KickoffFixture):
         self.write(todo_ticket(granted=False, board={"stage": "Blocked", "revision": 1}))
         selector = ".prep-action-reopen_pre_run"
         # Another editor saves a change after the first tab loads its recovery control.
-        edit = """fetch('/api/tasks/5', {method: 'PATCH', headers: {'Content-Type': 'application/json'},
+        edit = """fetch('/api/tasks/5', {method: 'PATCH', headers: {'Content-Type': 'application/json',
+          'Authorization': 'Bearer ' + localStorage.getItem('harmony-companion-access')},
           body: JSON.stringify({expected_revision: 1, next_action: 'Check the updated task'})})"""
         with mock.patch.object(self.httpd, "setup_state", return_value=ui.setup_body(dismissed=True)):
             shots = self.page("#inspect/5/prepare", {}, [

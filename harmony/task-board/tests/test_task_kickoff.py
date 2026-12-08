@@ -2237,7 +2237,21 @@ class FinalReview(WorkerFixture):
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)
+        self.httpd = httpd
         self.port = httpd.server_address[1]
+
+    def test_operator_inspect_prepares_once_and_leaves_the_acceptance_pending(self):
+        self.awaiting()
+        self.assertEqual(self.request("GET", "/api/board/5", credential="agent")[0], 403)
+        self.assertEqual(self.request("HEAD", "/api/board/5")[0], 200)
+        self.assertEqual(self.requests(), [])
+        for _ in range(2):
+            status, body = self.call("GET", "/api/board/5")
+            self.assertEqual(status, 200)
+            self.assertEqual(body['card']['final_review']['state'], 'pending')
+        self.assertEqual(self.requests(), [('5-workflow_complete-1', 'pending')])
+        self.assertNotEqual(self.ticket(5)['status'], 'DONE')
+        self.assertEqual(self.launches, [])
 
     def test_simulated_workflow_reaches_review_and_approval_closes_it_without_other_grants(self):
         self.write(todo_ticket())

@@ -70,7 +70,7 @@ CHARGE_ENV = "STATUSLINE_CHARGE_FILE"
 QUOTA_ENV = "HARMONY_CLAUDE_QUOTA_FILE"
 MAX_PARSE = 4 << 20  # larger stdin is passed through but not parsed
 COMMAND_TIMEOUT = 30.0
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 
 
 def _num(value: Any) -> float | None:
@@ -186,7 +186,7 @@ def session_tokens(transcript_path: Any, cache_dir: Path | None = None) -> tuple
     usage = session_usage(transcript_path, cache_dir)
     return (sum(usage[:3]), usage[3]) if usage is not None else None
 
-def session_usage(transcript_path: Any, cache_dir: Path | None = None) -> list[int] | None:
+def session_usage(transcript_path: Any, cache_dir: Path | None = None, *, health=None) -> list[int] | None:
     """Cumulative uncached, cache creation, cached input and output.
 
     A message is written once per content block with the same usage, so
@@ -199,7 +199,11 @@ def session_usage(transcript_path: Any, cache_dir: Path | None = None) -> list[i
     path = Path(transcript_path).expanduser()
     try:
         stat = path.stat()
+    except FileNotFoundError:
+        return None
     except OSError:
+        if health is not None:
+            health["unreadable"] = 1
         return None
     cache_dir = cache_dir or Path(tempfile.gettempdir()) / f"direct-statusline-{os.getuid()}"
     cache_file = _cache_path(path, cache_dir)
@@ -217,12 +221,18 @@ def session_usage(transcript_path: Any, cache_dir: Path | None = None) -> list[i
                 handle.seek(state["offset"])
                 chunk = handle.read(stat.st_size - state["offset"])
         except OSError:
+            if health is not None:
+                health["unreadable"] = 1
             return None
         end = chunk.rfind(b"\n") + 1  # only whole lines; a partial last line waits
         for line in chunk[:end].splitlines():
             try:
                 entry = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
+                state["unreadable"] = state.get("unreadable", 0) + 1
+                continue
+            if not isinstance(entry, dict):
+                state["unreadable"] = state.get("unreadable", 0) + 1
                 continue
             found = _usage_of(entry) if isinstance(entry, dict) else None
             if found:
@@ -235,6 +245,8 @@ def session_usage(transcript_path: Any, cache_dir: Path | None = None) -> list[i
             os.replace(tmp, cache_file)
         except OSError:
             pass  # a cache we cannot write only costs a re-parse next time
+    if health is not None:
+        health["unreadable"] = state.get("unreadable", 0)
     if not state["messages"]:
         return None
     return [sum(column) for column in zip(*state["messages"].values())]

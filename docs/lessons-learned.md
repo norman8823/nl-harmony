@@ -419,6 +419,16 @@ Status: confirmed.
   from the local test invocation. Supplying the absolute checkout on PYTHONPATH
   made all 38 cases pass. This confirms source-tree behavior only. See
   `.workflow/evidence/task-235/`.
+  Recurrence, #246, 2026-12-05. The unrelated-directory MCP test imported the
+  older package installed in its interpreter. Its discovery got HTTP 401,
+  while the current adapter passed in-process. Primary context, contributing
+  evaluation. The subprocess must use the same candidate as its parent.
+  An explicit source PYTHONPATH restored the source-tree regression, and
+  exact-wheel checks independently proved installed identity. The initial
+  synthetic replacement also changed the provider-time decision text consumed
+  by recovery. Preserving the supported generic decision string and running the
+  original browser regression caught the difference that the release digest
+  check alone cannot catch. See `.workflow/evidence/task-246/`.
   After integration with PR #48, two public-export audits failed on its completion
   notification fixture. Untouched accepted main first failed earlier on an
   existing fixture syntax error; correcting only that error in a disposable
@@ -466,6 +476,17 @@ Status: confirmed.
   stop/start into the frozen updated package. No product guard was weakened.
   Evidence: `.workflow/evidence/task-244/restart-checkout.log`; pause and served
   identity verified in `after-restart.json` there.
+
+- Release verification recurrence (#244, 2026-12-05): the live installation page
+  reported Copied, while the in-app browser clipboard reader returned empty.
+  Primary evaluation; contributing authorization/tool boundary. An attempted
+  clipboard-permission grant was rejected by automatic approval review and did
+  not run. Visible prompt text and Copy confirmation were verified without a
+  grant; direct clipboard contents remain unverified. Keep UI success and actual
+  data readback distinct in evidence; never broaden permissions merely to turn
+  an unavailable observation into a pass. The prior provenance guidance did not
+  explicitly distinguish these browser observations. Evidence and limits:
+  `.workflow/evidence/task-244/rc4/result.md` and `public-browser.json`.
 
 ### LL-0006 — Preparing a pending choice must not mutate competing approval authority
 Task/date: #189, 2026-11-16; recorded 2026-11-17; first-run setup recurrence, 2026-11-20.
@@ -709,6 +730,23 @@ Status: hypothesis for the original prompt recurrence; scoped configuration beha
   pretend otherwise. Existing sessions must reopen to load the preferences.
 - Related lessons / recurrence history: LL-0006 separates preparation from
   competing authority; LL-0004 separates recorded configuration from live proof.
+  Recurrence, #246, 2026-12-05. The first authenticated browser wrapper also
+  refused a public Tour asset, and live jsdom fixtures initially lacked the
+  proper browser and adapter credentials. Primary evaluation, contributing
+  context and authorization. A local credential check must preserve public
+  assets, authenticate each legitimate caller and keep fresh consent operator-only.
+  Isolated authentication checks did not cover all normal callers. Allowing
+  same-origin static reads without sending the token and teaching the existing
+  fixture harnesses to use explicit principals restored those journeys.
+  An already-running pre-upgrade adapter could no longer discover the updated
+  listener. The new adapter connected through the same owner-only registry.
+  Reconnect after upgrading the adapter's installed code. The initial
+  activation helper also performed discovery for legacy listeners, and its
+  liveness probes touched unrelated registrations. Keep legacy identity
+  checks direct and discover the protected listener only after an HTTP 401.
+  Activation regressions cover identity and signal scope. See
+  `.workflow/evidence/task-246/first-run-final.log` and
+  `.workflow/evidence/task-246/package-smoke.json`.
 
 ### LL-0013 — Wait for the owned browser before deleting its profile
 Task/date: Calculator development task #4, issue #49, 2026-11-21.
@@ -840,6 +878,12 @@ Status: confirmed.
 - Prevention principle: Persist preparation and start in the canonical queue, reuse
   the worker-exit callback, and keep completion and failure on existing board and
   queue authority. Cover approvals, real validation and handoffs in one fixture.
+- Admission recurrence (#248, 2026-12-05): Independent review found that a
+  standalone recovery could re-read placement after a serial head was staged.
+  Explicit Continue could then attach that head. The automatic path now retains
+  standalone placement through the checks and rechecks placement under the
+  dispatch lock. A regression stages a serial head after the checks and confirms
+  the queue stays staged.
 - Correction and verification: The three-task Companion fixture reaches Done on
   each task after one start. Separate fixtures verify a failed required check holds
   the next task and explicit final acceptance releases it. The DOM fixture verifies
@@ -968,6 +1012,14 @@ Status: confirmed.
   type lesson was not consulted before writing; the generic MCP schema remains
   unchanged. Evidence: `.workflow/checkpoints/244.json`.
 
+- Release closeout recurrence (#244, 2026-12-05): rebuilding evidence_refs from
+  the newest checks omitted earlier retained pointers; checkpoint persistence
+  refused the write and preserved the old context. Primary context, protected
+  by persistence. Refreshing and merging existing refs with new ones saved the
+  handoff. Type-valid fields are insufficient: list replacement must also retain
+  provenance. Earlier type guidance did not prevent this manual list rebuild.
+  Evidence: `.workflow/checkpoints/244.json`; no ticket or release artifact lost.
+
 ### LL-0021 — Recheck external blockers when resuming Track Only work
 Task/date: Harmony #226–228, 2026-11-25.
 Layer(s): primary orchestration (direct-agent handoff), contributing context.
@@ -1061,6 +1113,17 @@ Status: confirmed; diagnosed and corrected in #241 (2026-12-04).
 - Upgrade verification (#242, 2026-12-04): released rc2 reproduced the stop; installed rc3 preserved approval/history and reached review FAIL → correction → review PASS after one Continue, then UI acceptance to DONE. Evidence: `.workflow/evidence/task-242/result.md`. The first accepted report retained old stop text in Current concerns; its then-unconfirmed cause was subsequently diagnosed and corrected in LL-0026. Installed-package testing extends the earlier in-checkout probe; stub providers remain the limit.
 - Related lessons / recurrence history: LL-0019 covers other stopped-workflow
   recovery paths; LL-0022 records this probe's validation trigger.
+- Recurrence (#248, 2026-12-05, orchestrator and authorization): Independent
+  review found that settling a crashed writer had omitted its recorded scope or
+  permission decision. Reconciliation now applies the decision before marking
+  an interruption resumable, with a regression at recorder exit. The first
+  automated recheck also wrote a retry event that hid its own active hold.
+  Recovery now keeps the exact blocker identifiable across retry accounting.
+  Isolated real-provider journeys verified one writer per workflow, standalone
+  correction after injected worker loss, and a serial pre-model readiness
+  recheck. See `.workflow/evidence/task-248/real-standalone.json` and
+  `.workflow/evidence/task-248/real-serial.json`. Actual provider denials and
+  exhausted allowances still require their existing resolution.
 
 
 ### LL-0024 — Clear request state before rendering replacement controls
@@ -1150,6 +1213,20 @@ Status: confirmed.
   API success did not prove a founder could reach it after recording a decision.
 - Prevention principle: Exercise persisted decision states from their visible UI
   entry point. Reuse existing offers/guards; show complete proposed scope before
+- Recurrence, #246, 2026-12-05. The first upgrade fixture used Queue to create
+  a pending item while the stopped task was still eligible. The existing
+  queue reconciled it to launching before the upgrade. Primary evaluation.
+  To prove a stopped grant survives an upgrade, assert the actual stopped
+  state at the cutover. The fixed fixture paused the repository first and
+  requested an offer without queuing. The rc4 in-place upgrade then preserved
+  the grant, attempt history, bound settings and pending offer. Separately, the
+  browser's download-ready message preceded the completed ZIP on disk.
+  Waiting for the browser's download to finish verified the manifest on the
+  restarted Companion. Access to the pre-existing Chrome tab was unavailable;
+  the live browser check used an isolated profile. Evidence:
+  `.workflow/evidence/task-246/retained-upgrade-final.log` and
+  `live-verification-final.log` in the same directory.
+
   approval, independently of shortened summary text.
 - Correction and verification: Inspect now prefills an editable scope, derives
   existing validation/review evidence, and exposes full scope above existing

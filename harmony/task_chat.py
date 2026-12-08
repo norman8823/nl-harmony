@@ -38,9 +38,7 @@ store = te.store
 
 VIA = "chat"
 DECISIONS = ("approve", "defer", "request_changes")
-NEXT_OFFER = ("Present this offer to the user and ask for an explicit decision. Call decide_task_execution with "
-              "approve only after the user explicitly approves exactly this offer; defer or request_changes start "
-              "nothing.")
+NEXT_OFFER = "Show this offer and open its Companion card for the operator's decision."
 
 
 def new_request_id(task_id: int) -> str:
@@ -170,7 +168,7 @@ def offer(board, config: dict, task_id: object, *, request_id: object = None, ac
         elif additional_budget is not None:
             return {**out, 'state': 'budget_authorization_required',
                     'additional_budget': te.additional_budget_limits(additional_budget),
-                    'message': 'Record the explicit user budget instruction with record_budget_extension; no increment was inferred or applied'}
+                    'message': 'Record the increment in Companion or with nlh task extend-budget. No increment was applied.'}
         request = _request(ticket, store._dict(workflow.get("authorization")).get("approval_request_id"))
         return {**out, "state": "authorized_resume", "workflow_id": workflow["workflow_id"],
                 "offer": {**copy.deepcopy((request or {}).get("execution_offer") or {}),
@@ -228,8 +226,8 @@ def offer(board, config: dict, task_id: object, *, request_id: object = None, ac
     if outcome in ("authorized", "already_authorized"):
         return {**out, "state": "authorized", "authorization": result.get("authorization"),
                 "terms": {"approval_request_id": None, "execution_sha": (result.get("settings") or {}).get(
-                    "execution_sha")}, "next": NEXT_OFFER,
-                "message": "Execution of exactly this offer is already authorized; nothing has started. Approving "
+                    "execution_sha")}, "next": "Use decide_task_execution to continue this existing grant.",
+                "message": "Execution of exactly this offer is already authorized; nothing has started. Continuing "
                            + ("queues it until the checkout is free" if held else "starts it now")}
     if outcome == "already_active":
         return {**out, "state": "already_active", "workflow_id": result.get("workflow_id"),
@@ -263,7 +261,7 @@ def _enqueue(board, config: dict, task_id: int, base: dict, held: str, *, actor:
 def decide(board, config: dict, task_id: object, *, request_id: object, decision: object,
            approval_request_id: object = None, binding_token: object = None, execution_sha: object = None,
            expected_revision: object = None, note: object = None, actor: str, now: str, live=(), probe=None,
-           hold=None, admit=None, environment_resolution=None) -> dict:
+           hold=None, admit=None, environment_resolution=None, operator=True) -> dict:
     """Record the user's explicit chat decision on the offer and continue exactly that Start, once.
 
     Returns {state, kickoff?, queue?...}; the caller dispatches `kickoff` when it says so and advances the queue
@@ -299,6 +297,9 @@ def decide(board, config: dict, task_id: object, *, request_id: object, decision
             raise te.ExecutionError(f"execution request {request['id']} is already approved; a decision is final. "
                                     "Use Cancel to stop the task", code=409)
         if state == "pending":
+            if not operator:
+                return {**base, "state": "approval_required",
+                        "message": "Review and decide this existing offer in Companion. No decision was recorded."}
             if (decision == "approve" and not request.get('execution_offer', {}).get('validation_amendment')
                     and offered != _current_sha(config, ticket)):
                 return _reoffer(board, config, task_id, "the task or its effective settings changed since the offer",

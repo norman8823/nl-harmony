@@ -58,7 +58,7 @@ class LocalToolsTests(unittest.TestCase):
 
     def status(self, record):
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(f"http://127.0.0.1:{record['port']}/api/mcp-status", timeout=2) as response:
+        with opener.open(codex_bridge.companion_request(record, "/api/mcp-status"), timeout=2) as response:
             return json.load(response)
 
     def wait_status(self, record, state):
@@ -74,7 +74,8 @@ class LocalToolsTests(unittest.TestCase):
         record = self.companion()
         # Hook discovery and ordinary API traffic cannot claim an MCP connection.
         local_mcp.call_tool("list_tasks", {})
-        self.assertEqual(self.status(record), {"state": "unverified", "clients": 0})
+        status = self.status(record)
+        self.assertEqual((status["state"], status["clients"]), ("unverified", 0))
         process = subprocess.Popen([sys.executable, "-m", "harmony.local_mcp"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             env={**os.environ, "TMPDIR": str(self.root)})
@@ -114,7 +115,8 @@ class LocalToolsTests(unittest.TestCase):
             self.assertEqual(self.status(record)["state"], "disconnected")
         self.server.mcp_heartbeat("a" * 32, True)
         self.server.mcp_heartbeat("b" * 32, True)
-        self.assertEqual(self.status(record), {"state": "connected", "clients": 2})
+        status = self.status(record)
+        self.assertEqual((status["state"], status["clients"]), ("connected", 2))
         self.server.mcp_heartbeat("a" * 32, False)
         self.assertEqual(self.status(record)["clients"], 1)
         self.server.mcp_heartbeat("b" * 32, False)
@@ -126,8 +128,7 @@ class LocalToolsTests(unittest.TestCase):
         for data, code in [({"instance": "old", "session": "a" * 32, "connected": True}, 409),
                            ({"instance": record["instance"], "session": "bad", "connected": True}, 400),
                            ({"instance": record["instance"], "session": "a" * 32, "connected": "yes"}, 400)]:
-            request = urllib.request.Request(f"http://127.0.0.1:{record['port']}/api/mcp-status",
-                data=json.dumps(data).encode(), headers={"Content-Type": "application/json"})
+            request = codex_bridge.companion_request(record, "/api/mcp-status", data=json.dumps(data).encode())
             with self.assertRaises(urllib.error.HTTPError) as error:
                 opener.open(request)
             self.assertEqual(error.exception.code, code)

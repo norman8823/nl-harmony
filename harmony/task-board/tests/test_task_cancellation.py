@@ -2375,6 +2375,10 @@ class CardProjectionPage(CancelFixture):
         self.assertIn("No confirmed run", unconfirmed["flags"]["2"])  # In Progress by label only
         self.assertNotIn("Implementing", unconfirmed["flags"]["2"])
         running_record(self.runs, 2, "2-live-writer", "writer")
+        path = self.runs / "2-live-writer.json"
+        record = json.loads(path.read_text())
+        record["telemetry"]["last_event_at"] = record["snapshot_at"]
+        path.write_text(json.dumps(record))
         with recorder_alive(2, "2-live-writer"):
             responses = self.real()
         confirmed = self.page("#kanban", responses, [{"snapshot": "s"}])["s"]["kanban"]

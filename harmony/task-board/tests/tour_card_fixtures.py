@@ -54,9 +54,11 @@ def metrics_for(task_id, stage, graph):
             role=n['role'], model_requested='fixture-model', events=events, exit_code=0,
             wall_duration_ms=45000, started_at=n['started_at'], ended_at=n['completed_at'], argv=['codex', 'exec', '--json', '-'] if reviewer else None,
             stream_path=None, api_key_env_present=False, provider='codex' if reviewer else 'claude'))
+    activity = obs.freshness.run_activity({'last_event_at': stamp(17)}, STAMP, obs.freshness.timestamp(stamp(18)))
     live = [{'task_id': str(task_id), 'run_id': f'sample-{task_id}-active', 'state': 'running',
              'active': {'confirmed': True, 'basis': 'isolated recorder fixture'},
-             'role': 'writer', 'role_label': 'Implementer', 'elapsed_ms': 18000}] if stage == 'In Progress' else []
+             'role': 'writer', 'role_label': 'Implementer', 'elapsed_ms': 18000,
+             'activity': activity}] if stage == 'In Progress' else []
     summary = obs.summarize_task(records, str(task_id))
     return records, live, obs.card_metrics(summary, live if stage != 'Done' else None)
 

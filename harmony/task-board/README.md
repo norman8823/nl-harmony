@@ -13,8 +13,10 @@ anything.
 python3 task-board/server.py [--repo <repo>] [--workflow-dir <dir>] [--runs-dir <dir>] [--port 8765]
 ```
 
-Then open **http://127.0.0.1:8765**. Loopback only; any other bind address is
-refused. Defaults: `--repo` is the directory above `task-board/`,
+Open the local browser file printed by the launcher. The installed `harmony`
+command opens it automatically. After a Companion restart, use the new launcher
+link if an existing tab reports an expired session. The server binds loopback.
+Defaults: `--repo` is the directory above `task-board/`,
 `--workflow-dir` is `<repo>/.workflow`, `--runs-dir` is
 `$DIRECT_RUN_RECORDS_DIR`, else `<repo>/.direct-runs`. An empty or missing
 tickets directory gives an empty board; nothing is seeded.
@@ -539,7 +541,9 @@ adapter calls the existing loopback Companion, needs no third-party SDK, and
 avoids filesystem writes to another repository from the agent's sandbox.
 Codex creates or reuses the card
 without a user-entered per-task command. Discovery verifies the live instance
-at `GET /api/harmony-connection`; stale descriptors are not active connections.
+at `GET /api/harmony-connection` using an owner-only adapter credential. That
+credential can prepare and continue already-approved work. Fresh approvals
+and operator settings use the browser's separate session.
 `nlh codex status` shows configured hooks and reachable boards. Multiple boards
 need selection; the hook is idle when no Companion is running. Local terminal
 discovery does not automatically cross into a separate cloud machine.

@@ -133,11 +133,15 @@ def cmd_companion(project: dict[str, Any], args: argparse.Namespace) -> int:
     print(f"  run records: {project['runs_dir']}", flush=True)
     for role, value in sorted(project["roles"].items()):
         print(f"  role {role}: {json.dumps(value, sort_keys=True)}", flush=True)
-    if not args.no_browser:
-        webbrowser.open(httpd.url)
     try:
-        from .codex_bridge import advertise
-        with advertise(httpd, project):
+        from .codex_bridge import advertise, operator_page
+        httpd.prepare_observability()
+        with advertise(httpd, project) as record:
+            page = operator_page(record)
+            if not args.no_browser:
+                webbrowser.open(page)
+            else:
+                print(f"  browser:     {page}", flush=True)
             httpd.start_quota()  # weekly allowance is collected from startup
             httpd.recover_on_startup()
             httpd.serve_forever()
@@ -174,8 +178,10 @@ def cmd_codex(args: argparse.Namespace) -> int:
 
 def cmd_doctor(args: argparse.Namespace) -> int:
     from . import onboarding
+    from . import claude_sensor
 
     report = onboarding.readiness_report(args.codex_home, check_auth=args.check_auth)
+    report["claude_sensor"] = claude_sensor.doctor()
     try:
         from . import local_mcp
         report["adapter"] = local_mcp.companion_parity()
@@ -190,6 +196,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         for provider, status in report["authentication"].items():
             print(f"{provider} authentication: {status['state']} — {status['detail']}")
         print(report["execution"]["detail"])
+        sensor = report["claude_sensor"]
+        message = ("recent heartbeat received" if sensor["fresh"] else "no recent heartbeat; open a Claude session after setup")
+        if sensor["setup"].get("reason"):
+            message = sensor["setup"]["reason"] + "; using existing usage collectors"
+        print(f"Claude sensor ({sensor['version'] or 'version unknown'}): {message}")
         _print_adapter_parity(report["adapter"])
     return 0 if report["ready"] else 1
 
@@ -202,6 +213,9 @@ def _print_adapter_parity(parity: dict) -> None:
     mine = parity["installed"]
     print(f"Harmony adapter: this install is version {mine['version']} schema {mine['schema']}.")
     for board in parity["companions"]:
+        if board.get("version_matches") is False:
+            print(f"  Companion on port {board['port']} for {board['project']}: running build "
+                  f"{board['build_version']} differs from installed nlh {mine['version']}.")
         if board["matches"] is None:
             print(f"  Companion for {board['project']}: reports no schema (older or unreachable); restart it to compare.")
         elif board["matches"]:
@@ -788,9 +802,8 @@ def companion_main(argv: list[str] | None = None) -> int:
             if len(companions) == 1:
                 companion = companions[0]
                 url = f"http://127.0.0.1:{companion['port']}"
-                request = urllib.request.Request(url + "/api/projects/discover",
-                    data=json.dumps({"instance": companion["instance"], "cwd": str(Path.cwd()), "provider": "terminal"}).encode(),
-                    headers={"Content-Type": "application/json"})
+                request = codex_bridge.companion_request(companion, "/api/projects/discover",
+                    data=json.dumps({"instance": companion["instance"], "cwd": str(Path.cwd()), "provider": "terminal"}).encode())
                 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
                 with opener.open(request, timeout=5) as response:
                     project = json.load(response)
@@ -800,7 +813,7 @@ def companion_main(argv: list[str] | None = None) -> int:
                     print(f"Harmony connected to {project['project']} in {project['mode']} mode.")
                 print(url)
                 if not args.no_browser:
-                    webbrowser.open(url)
+                    webbrowser.open(codex_bridge.operator_page(companion))
                 return 0
             if len(companions) > 1:
                 raise ConfigError("Multiple Companions are running. Open the intended Companion and use its project list.")
@@ -828,7 +841,7 @@ def main(argv: list[str] | None = None) -> int:
         connection.add_argument("--codex-home", type=Path, help="default: CODEX_HOME or ~/.codex")
 
     claude = sub.add_parser("claude", help="connect direct Claude Code sessions to Harmony")
-    claude.add_argument("action", choices=("install",), help="install tracking hooks once in your Claude Code settings")
+    claude.add_argument("action", choices=("install", "uninstall"), help="set up Claude tracking or remove the live usage plugin")
 
     doctor = sub.add_parser("doctor", help="read-only local Harmony setup readiness checks")
     doctor.add_argument("--json", action="store_true", help="print machine-readable readiness report")
@@ -1136,12 +1149,26 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "skill":
             return cmd_skill(args)
         if args.command == "claude":
-            from . import claude_tracking
+            from . import claude_sensor, claude_tracking
+            if args.action == "uninstall":
+                try:
+                    setup = claude_sensor.uninstall()
+                except (OSError, ValueError) as exc:
+                    raise ConfigError("Harmony sensor uninstall could not update its local setup state") from exc
+                if setup["state"] != "removed":
+                    raise ConfigError(f"Harmony sensor: {setup['reason']}")
+                print("Harmony telemetry plugin removed. New Claude sessions use the existing fallback.")
+                return 0
             try:
                 path = claude_tracking.install()
             except (OSError, ValueError) as exc:
                 raise ConfigError(f"Claude Code tracking: {exc}") from exc
-            print(f"Harmony tracking hooks installed in {path}. Open a new Claude Code session.")
+            print(f"Harmony tracking hooks installed in {path}.")
+            setup = claude_sensor.install()
+            if setup["state"] == "installed":
+                print("Harmony telemetry plugin installed. Open a new Claude Code session.")
+            else:
+                print(f"Harmony sensor: {setup['reason']}. Transcript tracking remains available.", file=sys.stderr)
             return 0
         project = resolve_project(args.project, args.config)
         if args.command == "setup":

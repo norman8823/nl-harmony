@@ -6,7 +6,7 @@ class SystemWorkflowStatus(ToolbarRefresh):
     def test_header_states_are_controller_owned_on_both_tabs(self):
         steps = []
         for state, system, label in [('stopped', None, 'Paused'), ('idle', 'ready', 'Ready'),
-                                      ('idle', 'running', 'Running'), ('stopping', None, 'Stopping…'),
+                                      ('idle', 'running', 'Workflow active'), ('stopping', None, 'Stopping…'),
                                       ('idle', 'unknown', 'Status unknown')]:
             q = queue(state)
             q['orchestration']['system_state'] = system

@@ -98,15 +98,7 @@ def scrub(value, depth=0):
     if isinstance(value, list):
         return [scrub(v, depth + 1) for v in value[:100]]
     if isinstance(value, str):
-        # Scrub BEFORE truncation/line splitting, including multiline PEM secrets.
-        # Incomplete streams can end inside a quoted credential or a PEM block.
-        value = re.sub(r'-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)', '[REDACTED PRIVATE KEY]', value)
-        value = re.sub(r"""(?i)(?<![a-z0-9_])(["']?[a-z0-9_]*?(?:api[_-]?key|token|password|secret|authorization|secret[_-]?access[_-]?key)["']?\s*[:=]\s*)(["'])(?:\\.|(?!\2)[\s\S])*(?:\2|$)""", r'\1[REDACTED]', value)
-        value = re.sub(r'(?im)(\b(?:set-cookie|cookie)\s*:\s*)[^\r\n]+', r'\1[REDACTED]', value)
         text = execution_report.scrub_evidence_string(value)
-        text = re.sub(r'(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*://)[^/\s@]*@', r'\1[REDACTED]@', text)
-        text = re.sub(r'\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b', '[REDACTED JWT]', text)
-        text = re.sub(r'\b(?:AKIA|ASIA)[A-Z0-9]{16}\b', '[REDACTED CREDENTIAL]', text)
         return text[:8000] + (' [TRUNCATED]' if len(text) > 8000 else '')
     if value is None or type(value) in (bool, int):
         return value

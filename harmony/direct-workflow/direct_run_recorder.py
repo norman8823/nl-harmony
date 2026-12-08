@@ -177,6 +177,7 @@ RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 SRC_MODEL_USAGE = "claude_cli.result.modelUsage"
 SRC_USAGE = "claude_cli.result.usage"
+SRC_CLAUDE_STREAM_USAGE = "claude_cli.stream.assistant.usage"
 SRC_TOTAL_COST = "claude_cli.result.total_cost_usd"
 SRC_INIT = "claude_cli.system.init"
 SRC_RESULT = "claude_cli.result"
@@ -1051,6 +1052,70 @@ def _processed(counters: dict[str, Any]) -> int | None:
     return None if any(p is None for p in parts) else sum(parts)
 
 
+def claude_stream_account(events: Iterable[dict[str, Any]], result: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Deduplicate API messages by loop and message id. Tool progress reports activity only."""
+    messages: dict[tuple[bool, str], dict] = {}
+    missing = set()
+    subagent_seen = False
+    result_count = 0
+    for event in events:
+        kind = event.get("type")
+        result_count += kind == "result"
+        subagent = bool(event.get("parent_tool_use_id"))
+        subagent_seen |= subagent
+        if kind != "assistant":
+            continue
+        message = event.get("message")
+        if not isinstance(message, dict) or message.get("model") == "<synthetic>":
+            continue
+        key = message.get("id")
+        parts = _usage_parts(message.get("usage"))
+        if not isinstance(key, str) or not key:
+            missing.add(subagent)
+            continue
+        prior = messages.setdefault((subagent, key), {name: None for name in USAGE_FIELDS})
+        for name, value in (parts or {}).items():
+            if value is not None and (prior[name] is None or value > prior[name]):
+                prior[name] = value
+    if not messages and not subagent_seen:
+        return None
+
+    def sum_loop(subagent):
+        rows = [usage for (child, _), usage in messages.items() if child == subagent]
+        if (not rows and (not subagent or subagent_seen)) or subagent in missing:
+            return dict.fromkeys(USAGE_FIELDS)
+        return {name: None if any(row[name] is None for row in rows) else sum(row[name] for row in rows)
+                for name in USAGE_FIELDS}
+
+    main, subagents = sum_loop(False), sum_loop(True)
+    total = {name: main[name] + subagents[name] if main[name] is not None and subagents[name] is not None else None
+             for name in USAGE_FIELDS}
+    reported = _usage_counters(result)
+    different = [name for name in USAGE_FIELDS if reported and reported[name] is not None
+                 and main[name] is not None and reported[name] != main[name]]
+    state = ("mismatch" if different or result_count > 1 else
+             "match" if _complete(reported) and _complete(main) else "unverified")
+    return {"main": main, "subagents": subagents, "total": total, "subagent_seen": subagent_seen,
+            "subagent_coverage": ("complete" if _complete(subagents) else "partial") if subagent_seen else "none_observed",
+            "source": SRC_CLAUDE_STREAM_USAGE, "reconciliation": {"state": state,
+                "result_count": result_count, "result_usage": reported, "different": different}}
+
+
+def claude_tokens(events: list[dict[str, Any]], result: dict[str, Any] | None) -> dict[str, Any]:
+    account = claude_stream_account(events, result)
+    result_tokens = extract_tokens(result)
+    if account is None:
+        return result_tokens
+    if account["subagent_coverage"] == "partial":
+        return {**account["total"], "source": account["source"], "breakdown": account,
+                "scope": "stream usage; subagent coverage partial"}
+    # Captures from older CLIs can omit assistant usage entirely, including on
+    # subagent progress events. Keep the reported legacy figure with its basis.
+    if not _complete(account["total"]):
+        return {**result_tokens, "breakdown": account, "scope": "provider-reported; stream breakdown incomplete"}
+    return {**account["total"], "source": account["source"], "scope": INVOCATION_SCOPE, "breakdown": account}
+
+
 CODEX_PHASES = {"command_execution": "running a command", "file_change": "editing files",
                 "reasoning": "reasoning", "agent_message": "responding", "mcp_tool_call": "tool call",
                 "web_search": "web search", "todo_list": "planning"}
@@ -1072,10 +1137,13 @@ class Telemetry:
         self.resumed = resumed
         self.events = 0
         self.last_event_at: str | None = None
+        self.session_id: str | None = None
         self.phase: str | None = None
         self.activity: dict[str, int] = {}
         self.models: list[str] = []
-        self.messages: dict[str, dict[str, Any]] = {}
+        self.messages: dict[tuple[bool, str], dict[str, Any]] = {}
+        self._subagent_seen = False
+        self._child_usage_seen = False
         # Running sums over `messages`, kept incrementally (a counter with any
         # unreported part is unknown, never a partial sum).
         self._sums = {name: 0 for name in USAGE_FIELDS}
@@ -1104,6 +1172,8 @@ class Telemetry:
     def feed(self, event: dict[str, Any], read_at: str | None = None) -> bool:
         """Take one event; True when a measured counter changed."""
         self.events += 1
+        if self.provider == "claude" and self.session_id is None and isinstance(event.get("session_id"), str):
+            self.session_id = event["session_id"]
         stamp = event.get("timestamp") if isinstance(event.get("timestamp"), str) else None
         self.last_event_at = read_at or stamp or self.last_event_at
         self._changed = False
@@ -1130,11 +1200,17 @@ class Telemetry:
 
     def _feed_claude(self, event: dict[str, Any], read_at: str | None) -> None:
         kind = event.get("type")
+        child = bool(event.get("parent_tool_use_id"))
+        if child and not self._subagent_seen:
+            self._subagent_seen = self._changed = True
+            self._measured(event, read_at)
         if kind == "system" and event.get("subtype") == "init":
             self._model(event.get("model"))
             self.phase = "started"
         elif kind == "assistant":
             message = event.get("message") or {}
+            if not isinstance(message, dict) or message.get("model") == "<synthetic>":
+                return
             self._model(message.get("model"))
             for block in message.get("content") or []:
                 if isinstance(block, dict) and block.get("type") == "tool_use":
@@ -1143,9 +1219,11 @@ class Telemetry:
                 elif isinstance(block, dict) and block.get("type") in ("text", "thinking"):
                     self.phase = "responding" if block["type"] == "text" else "thinking"
             parts = _usage_parts(message.get("usage"))
-            key = message.get("id")
-            if parts is None or not key:
+            message_id = message.get("id")
+            if parts is None or not isinstance(message_id, str) or not message_id:
                 return
+            key = (child, message_id)
+            self._child_usage_seen |= child
             prior = self.messages.get(key)
             # One API message arrives as several events with the same usage;
             # output grows while it streams, so keep the largest seen.
@@ -1171,7 +1249,10 @@ class Telemetry:
             self.phase = "error" if event.get("is_error") else "done"
             counters = _usage_parts(event.get("usage"))
             if counters:
-                self.final = {**counters, "source": SRC_USAGE}
+                # The final record reconciles this independently. Keep the
+                # observed message total when the stream reports subagent usage.
+                if not self._subagent_seen:
+                    self.final = {**counters, "source": SRC_USAGE}
                 self._measured(event, read_at)
                 self._changed = True
             window = None
@@ -1216,6 +1297,9 @@ class Telemetry:
         return None
 
     def cumulative(self) -> dict[str, Any]:
+        if self._subagent_seen and not self._child_usage_seen:
+            return {**dict.fromkeys(USAGE_FIELDS), "processed_input": None, "provisional": True,
+                    "basis": "unknown: subagent usage has not been reported"}
         if self.final is not None:
             counters = {k: v for k, v in self.final.items() if k != "source"}
             unverified = self.codex_scope() if self.provider == "codex" else None
@@ -1376,7 +1460,7 @@ def build_record(
         reported = _known([init["model"]], f"{SRC_INIT}.model")
 
     resumed = is_resume(argv)
-    tokens = extract_tokens(result)
+    tokens = claude_tokens(events, result)
     estimated, cross_check = estimate_invocation_cost(result, prior_result, resumed)
     tokens["cross_check"] = cross_check
 
@@ -1443,10 +1527,24 @@ def build_record(
         "provider": "claude",
         "telemetry": telemetry if telemetry is not None else telemetry_from_events("claude", events),
     }
+    sync_claude_breakdown(record)
     if repository is not None:
         record["repository"] = repository
     record["unknowns"] = find_unknowns(record)
     return record
+
+
+def sync_claude_breakdown(record: dict[str, Any]) -> None:
+    tokens = record["tokens"]
+    account = tokens.get("breakdown")
+    if not account or tokens.get("source") != SRC_CLAUDE_STREAM_USAGE:
+        return
+    cumulative = (record.get("telemetry") or {}).get("cumulative")
+    if isinstance(cumulative, dict):
+        counts = account["total"]
+        state = account["reconciliation"]["state"]
+        cumulative.update(counts, processed_input=_processed(counts), provisional=state != "match",
+                          basis=f"Main and subagent stream usage; result reconciliation {state}")
 
 
 def unknown_repository(reason: str) -> dict[str, Any]:
@@ -1574,12 +1672,16 @@ def _records_dir(value: str | None) -> Path:
     return Path(value or os.environ.get(RECORDS_DIR_ENV) or DEFAULT_RECORDS_DIR)
 
 
-def _write(record: dict[str, Any], path: Path) -> None:
+def _write(record: dict[str, Any], path: Path, *, mode: int = 0o666) -> None:
     """Write via a sibling temp file and rename, so readers never see a partial record."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
-    tmp.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "x", encoding="utf-8", opener=lambda name, flags: os.open(name, flags, mode)) as handle:
+            handle.write(json.dumps(record, indent=2) + "\n")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _default_run_id(task_id: str, role: str) -> str:
@@ -1674,6 +1776,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         def write_running() -> None:
             _write({"schema": SCHEMA, "run_id": run_id, "task_id": args.task_id, "role": args.role,
                     "provider": provider, "status": "running", "started_at": started_at,
+                    **({"session_id": _known(telemetry.session_id, SRC_INIT)} if telemetry.session_id else {}),
                     "model": {"requested": _known(model, SRC_ARGV)},
                     "recorder": {"pid": os.getpid(), "host": socket.gethostname()},
                     "snapshot_at": _now(), "telemetry": telemetry.snapshot(), **extra}, record_path)
@@ -1929,6 +2032,68 @@ def cmd_annotate(args: argparse.Namespace) -> int:
     return 0
 
 
+def recompute_claude_usage(path: Path, *, relocated_stream: bool = False, automatic: bool = False) -> bool:
+    """Recompute directly paired local Claude records with observed child activity."""
+    stream = path.with_suffix(".stream.jsonl")
+    if path.is_symlink() or stream.is_symlink() or not path.is_file() or not stream.is_file():
+        raise RefusedError("expected a regular run record and sibling stream")
+    try:
+        original = path.read_bytes()
+        record = json.loads(original)
+    except (OSError, ValueError) as exc:
+        raise RefusedError("cannot read the record and its retained stream") from exc
+    if (not isinstance(record, dict) or record.get("schema") != SCHEMA or record.get("status") is not None
+            or record.get("provider", "claude") != "claude" or record.get("run_id") != path.stem):
+        raise RefusedError("expected a completed Claude run with an intact stream")
+    linked = Path(record["stream_path"]) if isinstance(record.get("stream_path"), str) else None
+    if linked is None or (linked.resolve() != stream.resolve() and not (
+            relocated_stream and linked.is_absolute() and linked.name == stream.name
+            and not linked.exists() and not linked.is_symlink())):
+        raise RefusedError("retained stream is not the record's linked capture")
+    previous = record.get("tokens") or {}
+    if automatic and (previous.get("recomputed_at") or previous.get("breakdown")):
+        return False
+    try:
+        capture = stream.read_bytes()
+        if automatic and not re.search(rb'"parent_tool_use_id"\s*:\s*"[^"]+"', capture):
+            return False
+        events = [json.loads(line) for line in capture.splitlines() if line.strip()]
+    except (OSError, ValueError) as exc:
+        raise RefusedError("cannot read the record and its retained stream") from exc
+    if not all(isinstance(event, dict) for event in events):
+        raise RefusedError("expected an intact stream")
+    result = last_result(events)
+    session_id = (record.get("session_id") or {}).get("value")
+    if not session_id or not result or result.get("session_id") != session_id or any(
+            event.get("session_id") not in (None, session_id) for event in events):
+        raise RefusedError("the captured session does not match this record")
+    tokens = claude_tokens(events, result)
+    account = tokens.get("breakdown") or {}
+    if not account.get("subagent_seen"):
+        return False
+    if previous.get("recomputed_at") and previous.get("breakdown") == account:
+        return False
+    record["tokens"] = {**tokens, "cross_check": previous.get("cross_check"), "recomputed_at": _now(),
+                        "previous_reported": previous.get("previous_reported") or {
+                            name: previous.get(name) for name in USAGE_FIELDS}}
+    sync_claude_breakdown(record)
+    record["unknowns"] = find_unknowns(record)
+    if path.read_bytes() != original:
+        raise RefusedError("run record changed during recomputation")
+    _write(record, path, mode=path.stat().st_mode & 0o777)
+    return True
+
+
+def cmd_recompute_claude_usage(args: argparse.Namespace) -> int:
+    try:
+        changed = recompute_claude_usage(Path(args.record), relocated_stream=args.relocated_stream)
+    except (OSError, RefusedError) as exc:
+        print(f"direct_run_recorder: refused: {exc}", file=sys.stderr)
+        return 2
+    print("Recomputed Claude usage" if changed else "No new subagent coverage to recompute")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="direct_run_recorder.py")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1986,6 +2151,12 @@ def main(argv: list[str] | None = None) -> int:
     ann.add_argument("--subscription-credits", type=float)
     ann.add_argument("--subscription-credits-source")
     ann.set_defaults(func=cmd_annotate)
+
+    recompute = sub.add_parser("recompute-claude-usage", help="refresh one completed run from its retained stream")
+    recompute.add_argument("--record", required=True)
+    recompute.add_argument("--relocated-stream", action="store_true",
+                           help="accept a same-session sibling capture if its original absolute path no longer exists")
+    recompute.set_defaults(func=cmd_recompute_claude_usage)
 
     args = parser.parse_args(argv)
     return args.func(args)

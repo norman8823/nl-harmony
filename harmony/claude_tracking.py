@@ -14,7 +14,8 @@ import urllib.request
 import urllib.error
 import uuid
 
-from .codex_bridge import _private_dir, active_companions, registry_dir
+from .codex_bridge import _private_dir, active_companions, companion_request, registry_dir
+from . import claude_sensor
 
 
 EVENTS = ("SessionStart", "UserPromptSubmit", "Stop", "SessionEnd")
@@ -107,12 +108,12 @@ def install(project: Path | None = None, workflow: Path | None = None) -> Path:
     return path
 
 
-def _session_usage(path: object) -> list[int] | None:
+def _session_usage(path: object, *, health=None) -> list[int] | None:
     spec = importlib.util.spec_from_file_location(
         "harmony_claude_statusline", Path(__file__).with_name("direct-workflow") / "statusline.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.session_usage(path)
+    return module.session_usage(path, health=health)
 
 
 def project_root(cwd: Path) -> Path:
@@ -179,20 +180,22 @@ def _send(payload: dict, project: Path | None) -> dict | None:
             return unavailable
         return {"decision": "block", "reason": "Open this project's Companion before selecting a Harmony task."} if explicit else None
     observed = time.time_ns()
-    usage = None if starting else _session_usage(payload.get("transcript_path"))
+    health = {}
+    sensor = claude_sensor.Collector().sample(session) if not starting else {}
+    usage = None if starting or sensor.get("value") is not None else _session_usage(payload.get("transcript_path"), health=health)
     data = {"instance": board["instance"], "session": session, "event": event, "cwd": str(cwd),
             "observed": observed, "usage": usage, "task_id": os.environ.get("HARMONY_TASK_ID")}
+    if "unreadable" in health:
+        data["unreadable_transcript"] = health["unreadable"]
     if project is None:
         data["user_hook"] = True
     if task:
         data["select_task"] = task[1]
     elif new_task:
         data["new_task"] = new_task[1].strip()
-    request = urllib.request.Request(f"http://127.0.0.1:{board['port']}/api/claude-tracking",
-                                     data=json.dumps(data).encode(),
-                                     headers={"Content-Type": "application/json"})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
+        request = companion_request(board, "/api/claude-tracking", data=json.dumps(data).encode())
         with opener.open(request, timeout=1.5) as reply:
             result = json.loads(reply.read(16384))
     except urllib.error.HTTPError as error:

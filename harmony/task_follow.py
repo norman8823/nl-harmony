@@ -55,7 +55,7 @@ from pathlib import Path
 from typing import Callable, TextIO
 
 from harmony import task_execution as te
-from harmony import task_queue
+from harmony import observability_freshness as freshness, task_queue
 
 RUNNING, WAITING, BLOCKED, FINISHED, IDLE = "RUNNING", "WAITING", "BLOCKED", "FINISHED", "IDLE"
 CATEGORIES = {
@@ -180,6 +180,7 @@ class Tail:
 
     def __init__(self, path: Path, *, backlog: int | None = None):
         self.path, self.offset, self.partial, self.identity, self.backlog = Path(path), 0, b"", None, []
+        self.unreadable = False
         if backlog is None:
             return
         try:
@@ -188,7 +189,10 @@ class Tail:
                 start = max(0, stat.st_size - BACKLOG_BYTES)
                 handle.seek(start)
                 data = handle.read(stat.st_size - start)
+        except FileNotFoundError:
+            return
         except OSError:
+            self.unreadable = True
             return
         lines = data.split(b"\n")
         self.partial = lines.pop()
@@ -200,8 +204,13 @@ class Tail:
     def read(self) -> list[str]:
         try:
             stat = self.path.stat()
-        except OSError:
+        except FileNotFoundError:
+            self.unreadable = self.identity is not None
             return []
+        except OSError:
+            self.unreadable = True
+            return []
+        self.unreadable = False
         if (self.identity is not None and (stat.st_ino, stat.st_dev) != self.identity) or stat.st_size < self.offset:
             self.offset, self.partial = 0, b""
         self.identity = (stat.st_ino, stat.st_dev)
@@ -212,6 +221,7 @@ class Tail:
                 handle.seek(self.offset)
                 data = handle.read(min(stat.st_size - self.offset, MAX_READ))
         except OSError:
+            self.unreadable = True
             return []
         self.offset += len(data)
         lines = (self.partial + data).split(b"\n")
@@ -320,6 +330,8 @@ class Follower:
         self.status_checked = float("-inf")
         self.last_output: dict[int, float] = {}
         self.quiet_said: dict[int, float] = {}
+        self.run_health: dict[str, int] = {}
+        self.read_health: dict[str, int] = {}
         self.attached = self.idle_said = False
 
     # -- output ------------------------------------------------------------------------------------------------
@@ -418,6 +430,13 @@ class Follower:
                 # Between provider phases the worker runs Harmony's own checks: the ledger is not touched meanwhile.
                 state, label = "running", "running Harmony's validation"
             category = CATEGORIES.get(state, BLOCKED)
+            if state == "running" and not suite:
+                samples = [run.get("activity") or {} for run in live if str(run.get("task_id")) == str(task_id)
+                           and (run.get("active") or {}).get("confirmed") is True]
+                if samples and not any(sample.get("state") == "fresh" for sample in samples):
+                    since = max((sample.get("measured_at") or sample.get("quiet_since") or 0 for sample in samples), default=0)
+                    state = "quiet"
+                    label = f"quiet since {dt.datetime.fromtimestamp(since):%H:%M:%S}" if since else "no model activity recorded"
             phase = None
             if category == RUNNING and suite:
                 phase = suite
@@ -586,10 +605,12 @@ class Follower:
     # -- loop --------------------------------------------------------------------------------------------------
 
     def _live(self) -> list[dict]:
-        try:
-            runs = te.live_runs(self.runs_dir)
-        except Exception:  # noqa: BLE001 - an unreadable runs directory: the ledgers still show the state
+        self.run_health = {}
+        if self.runs_dir is None:
             return []
+        reader = te.run_observability
+        snapshot = reader.record_snapshot(self.runs_dir, health=self.run_health)
+        runs = reader.live_runs(self.runs_dir, snapshot=snapshot)
         return [r for r in runs if self.only is None or str(r.get("task_id")) == str(self.only)]
 
     def poll(self, *, force_status: bool = False) -> None:
@@ -614,8 +635,16 @@ class Follower:
             if self._show(source, read) and source.task_id is not None:
                 self.last_output[source.task_id] = now
                 self.quiet_said.pop(source.task_id, None)
-            if not read and source.task_id is not None and self.states.get(source.task_id, (None,))[0] != RUNNING:
+            if not read and not source.tail.unreadable and source.task_id is not None and self.states.get(source.task_id, (None,))[0] != RUNNING:
                 self.retired[path] = self.sources.pop(path)  # read to the end of a phase that no longer runs
+        health = dict(self.run_health)
+        for source in self.sources.values():
+            if source.tail.unreadable:
+                freshness.note_failure(health, "logs")
+        if health != self.read_health:
+            self.read_health = health
+            if health:
+                self.note("Observability read health · unreadable " + ", ".join(f"{count} {name}" for name, count in health.items()))
         self._quiet(now)
         self.out.flush()
 
@@ -632,7 +661,7 @@ class Follower:
 
     def _quiet(self, now: float) -> None:
         for task_id, state in self.states.items():
-            if state[0] != RUNNING:
+            if state[0] != RUNNING or state[1] == "quiet":
                 continue
             since = self.last_output.setdefault(task_id, now)
             said = self.quiet_said.get(task_id, since)

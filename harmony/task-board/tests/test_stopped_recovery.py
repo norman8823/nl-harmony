@@ -4,7 +4,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 from test_chat_execution import ChatFixture
-from test_task_kickoff import todo_ticket, claude_events, ok_probe
+from test_task_kickoff import Died, todo_ticket, claude_events, ok_probe
 from harmony import task_execution as te, task_transition, task_queue, project_settings, task_evidence, task_chat
 
 
@@ -111,6 +111,7 @@ class StoppedRecovery(ChatFixture):
         self.assertEqual(len(self.launches), 1)
 
     def test_worker_exit_verifies_the_environment_and_resumes_without_an_operator(self):
+        self.record_automatic_validation_stop()
         queue = self.park_serial_head()
         result = task_queue.advance(self.board_obj(), self.httpd.execution_config(), live=[], actor='test',
                                     now=te._now(), dispatch=self.fake_dispatch, probe=ok_probe,
@@ -119,7 +120,89 @@ class StoppedRecovery(ChatFixture):
         self.assertEqual(queue.load()['current']['workflow_id'], '5-w1')
         self.assertEqual([row['task_id'] for row in queue.load()['entries']], [6])
         self.assertTrue(self.ledger()['active']['automatic_environment_review'])
+        self.assertEqual(self.ledger()['active']['recovery']['validation_retries'], 1)
         self.assertEqual(self.ledger()['active']['authorization'], self.before['active']['authorization'])
+
+    def record_automatic_validation_stop(self, used=0):
+        ls = te.Ledger(self.workflow, 5)
+        with ls.locked():
+            doc = ls.load()
+            doc['active']['recovery'] = {'validation_retries': used, 'recovery_retries': 0, 'events': [{
+                'kind': 'escalation', 'classification': te.task_recovery.MISSING_EVIDENCE,
+                'reason': 'The approved check temporarily lacked proof', 'at': te._now()}]}
+            ls.write(doc)
+        queue = task_queue.QueueStore(self.workflow)
+        with queue.locked():
+            doc = queue.load()
+            doc['operator_pause'] = None
+            queue.write(doc)
+
+    def test_standalone_exit_rechecks_once_under_the_original_grant(self):
+        self.record_automatic_validation_stop()
+        attempts = self.ledger()['active']['attempts']
+        for expected in ([(5, '5-w1')], []):
+            result = task_queue.advance(self.board_obj(), self.httpd.execution_config(), live=[], actor='test',
+                                        now=te._now(), dispatch=self.fake_dispatch, probe=ok_probe,
+                                        runs_dir=self.runs, exited=(5, '5-w1'), deliver=False)
+            self.assertEqual(result['dispatched'], expected, result)
+        active = self.ledger()['active']
+        self.assertEqual(active['attempts'], attempts)
+        self.assertEqual(active['authorization'], self.before['active']['authorization'])
+        self.assertEqual(active['recovery']['validation_retries'], 1)
+
+    def test_worker_exit_does_not_recheck_a_scope_question_or_spend_an_exhausted_limit(self):
+        self.park_serial_head()
+        for used in (None, 2):
+            if used is not None:
+                self.record_automatic_validation_stop(used)
+            before = self.ledger()
+            with mock.patch.object(task_evidence, 'collect') as collect:
+                result = task_queue.advance(self.board_obj(), self.httpd.execution_config(), live=[], actor='test',
+                                            now=te._now(), dispatch=self.fake_dispatch, probe=ok_probe,
+                                            exited=(5, '5-w1'), deliver=False)
+            collect.assert_not_called()
+            self.assertEqual(result['dispatched'], [], result)
+            self.assertEqual(self.ledger(), before)
+
+    def test_standalone_validated_recovery_cannot_take_a_queue_staged_before_dispatch(self):
+        self.record_automatic_validation_stop()
+
+        def stage_before_dispatch(board, task_id, workflow_id):
+            self.park_serial_head(state='staged')
+            return self.fake_dispatch(board, task_id, workflow_id)
+
+        outcome = task_queue.advance(self.board_obj(), self.httpd.execution_config(), live=[], actor='test',
+                                     now=te._now(), dispatch=stage_before_dispatch, probe=ok_probe,
+                                     runs_dir=self.runs, exited=(5, '5-w1'), deliver=False)
+        self.assertEqual(outcome['dispatched'], [])
+        self.assertEqual(len(self.launches), 1)
+        self.assertEqual(task_queue.QueueStore(self.workflow).load()['serial_run'], 'staged')
+
+    def test_supervisor_reconstructs_a_writer_permission_decision_before_recovery(self):
+        self.record_automatic_validation_stop()
+        self.write(todo_ticket(6, granted=False))
+        offer = self.offer(6)
+        self.decide(offer)
+        _, workflow_id, token = self.launches[-1]
+        diagnosis = {'class': 'scope_permission_decision', 'reason': 'A required read is outside scope',
+                     'decision_needed': 'Authorize access', 'evidence': ['recorded']}
+        invoke, _ = self.genuine(lambda *_: (claude_events('HARMONY_BLOCKER ' + json.dumps(diagnosis)), 0))
+
+        def lose_after_recorder(spec):
+            invoke(spec)
+            raise Died()
+
+        with self.assertRaises(Died):
+            te.run_worker(self.board_obj(), 6, workflow_id, token, runs_dir=self.runs, invoke=lose_after_recorder,
+                          config=self.httpd.execution_config, lock=self.locks[-1])
+        self.worker_exits()
+        outcome = task_queue.advance(self.board_obj(), self.httpd.execution_config(), live=[], actor='test',
+                                     now=te._now(), dispatch=self.fake_dispatch, probe=ok_probe, runs_dir=self.runs,
+                                     exited=(6, workflow_id), deliver=False)
+        self.assertEqual(outcome['dispatched'], [])
+        active = self.ledger(6)['active']
+        self.assertEqual(active['state'], 'stopped')
+        self.assertEqual(te.held_decision(self.board_obj(), 6, active)['diagnosis']['decision_needed'], 'Authorize access')
 
     def test_a_later_queue_stop_wins_during_companion_recovery(self):
         queue = self.park_serial_head()

@@ -3337,8 +3337,17 @@ ACTIVATION_TIMEOUT_S = 600
 
 def fetch_served(url: str) -> bytes:
     """The bytes a local server serves at `url` now; loopback only, nothing is sent elsewhere."""
+    import urllib.parse
     import urllib.request
-    with urllib.request.urlopen(url, timeout=10) as response:  # noqa: S310 - loopback http checked by the caller
+    target = urllib.parse.urlsplit(url)
+    request = urllib.request.Request(url)
+    if target.scheme == "http" and target.path == RUNTIME_PATH and target.hostname in ("127.0.0.1", "localhost"):
+        from .codex_bridge import active_companions, companion_request
+        record = next((row for row in active_companions() if row["port"] == target.port), None)
+        if record is not None:
+            request = companion_request(record, RUNTIME_PATH)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(request, timeout=10) as response:
         return response.read()
 
 

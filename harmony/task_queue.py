@@ -979,6 +979,38 @@ def recover_approved_intents(board, config: dict, *, live, actor: str, now: str,
             continue  # uncertain or changed approvals remain held, never silently renewed
 
 
+def _recover_standalone_exit(board, config, qstore, snapshot, exited, runs_dir, *, live, actor, now, probe):
+    """Recover only the workflow named by this supervisor, outside queue ownership."""
+    task_id, workflow_id = exited
+    if (snapshot.get('operator_pause') or snapshot.get('orchestration_stop') or snapshot.get('paused')
+            or snapshot.get('current') or any(row['task_id'] == task_id
+                for row in snapshot['entries'] + snapshot.get('parked', []))):
+        return None
+    from . import task_projects
+    scoped, settings = task_projects.context(board, config, task_id)
+    te.reconcile(scoped, task_id, runs_dir, live, now=now)
+    ledger = te.Ledger(board.workflow, task_id).load()
+    active = ledger.get('active') or {}
+    if (active.get('workflow_id'), active.get('state')) != (workflow_id, 'stopped'):
+        return None
+    ticket = scoped.read_ticket(task_id)
+    recovery = task_outcome.environment_recovery(scoped, task_id, ticket, ledger)
+    if not recovery and not active.get('interruption'):
+        return None
+    held = task_branches.start_problem(scoped, settings, task_id, live)
+
+    def admit():
+        if qstore.load() != snapshot:
+            return 'The queue changed during standalone recovery'
+        if recovery and scoped.read_ticket(task_id)['board']['revision'] != recovery['expected_revision']:
+            return 'The stopped workflow or approval changed during recovery'
+        return held
+
+    return te.resume_interrupted(scoped, config, task_id, workflow_id, live=live, actor=actor,
+                                 now=now, probe=probe, admit=admit, verify_environment=bool(recovery),
+                                 from_worker_exit=True, standalone=True)
+
+
 def advance(board, config: dict, *, live, actor: str, now: str, dispatch, probe=None,
             runs_dir: Path | None = None, exited: tuple | None = None, deliver: bool = True) -> dict:
     """Settle the queue's current workflow and launch the next eligible task when the checkout is free.
@@ -996,6 +1028,17 @@ def advance(board, config: dict, *, live, actor: str, now: str, dispatch, probe=
     from . import task_transition
     qstore = QueueStore(board.workflow)
     snapshot = qstore.load()
+    recovery = None
+    if exited and runs_dir is not None:
+        try:
+            recovery = _recover_standalone_exit(board, config, qstore, snapshot, exited, runs_dir,
+                                                live=live, actor=actor, now=now, probe=probe)
+        except (OSError, store.StoreError):
+            recovery = None  # unreadable evidence remains held by the normal queue/claim checks
+        if recovery and recovery.get('dispatch'):
+            admitted = dispatch(board, *exited)
+            return {'dispatched': [exited] if admitted is not False else [], 'outcome': recovery,
+                    'message': recovery['message'] if admitted is not False else 'Standalone recovery was not admitted'}
     serial = snapshot.get("serial_run") and (snapshot["entries"] or snapshot.get("current") or snapshot.get("paused"))
     if not serial:
         recover_approved_intents(board, config, live=live, actor=actor, now=now, probe=probe)
@@ -1007,7 +1050,8 @@ def advance(board, config: dict, *, live, actor: str, now: str, dispatch, probe=
         if delivering:  # a Start outside the queue is delivered too
             deliver_due(board, live, now)
         task_branches.finalize_projects(board, config, live=live, actor=actor, now=now)
-        return {"dispatched": [], "message": "the execution queue is empty", "outcome": None}
+        return {"dispatched": [], "message": recovery['message'] if recovery else "the execution queue is empty",
+                "outcome": recovery}
     with qstore.locked():
         snapshot = qstore.load()
         if snapshot.get("operator_pause") and not project_settings.repository_controls(board):
@@ -1156,10 +1200,8 @@ def advance(board, config: dict, *, live, actor: str, now: str, dispatch, probe=
         try:
             ticket = board.read_ticket(task_id)
             ledger = te.Ledger(board.workflow, task_id).load()
-            active = ledger.get('active') or {}
             recovery = task_outcome.environment_recovery(board, task_id, ticket, ledger)
-            if (recovery and recovery['workflow_id'] == paused.get('workflow_id')
-                    and not active.get('automatic_environment_review')):
+            if recovery and recovery['workflow_id'] == paused.get('workflow_id'):
                 outcome = investigate_environment(board, config, task_id, recovery, actor=actor, now=now,
                     live=live, probe=probe, queue_revision=doc['revision'], from_exit=True)
                 message = outcome['message']

@@ -44,11 +44,17 @@ import select
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from harmony.observability_freshness import note_failure, reading
+from harmony.claude_sensor import SOURCE as CLAUDE_SENSOR_SOURCE
 
 WEEK_MINUTES = 10080
 WEEK_SECONDS = WEEK_MINUTES * 60
@@ -454,15 +460,20 @@ def keep_claude_snapshot(path: Path, snap: dict[str, Any]) -> bool:
     return save_snapshot(path, snap)
 
 
-def load_snapshot(path: Path | None, provider: str) -> dict[str, Any] | None:
-    """A saved snapshot, revalidated; anything malformed is treated as absent."""
+def load_snapshot(path: Path | None, provider: str, *, health=None) -> dict[str, Any] | None:
+    """A saved snapshot, revalidated, with unreadable state for display callers."""
     if path is None:
         return None
     try:
         doc = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return None
-    return _revalidate(doc, provider)
+    except (OSError, ValueError, RecursionError):
+        doc = None
+    checked = _revalidate(doc, provider)
+    if checked is None:
+        note_failure(health, "status-line quota")
+    return checked
 
 
 def _revalidate(doc: Any, provider: str) -> dict[str, Any] | None:
@@ -1074,8 +1085,8 @@ def present(snap: dict[str, Any] | None, now: float, *, error: str | None = None
             missing: str = "No reading yet", pending: bool = False,
             stale_after: float | None = STALE_AFTER, checked_at: float | None = None,
             next_check_at: float | None = None) -> dict[str, Any]:
-    """A weekly reading and its `state`: pending (first check not finished),
-    unavailable (no reading), fresh, stale (the latest refresh failed or the
+    """A weekly reading and its `state`: absent (no reading), unreadable
+    (read failed), fresh, stale (the latest refresh failed or the
     reading is older than `stale_after`; the last value and its time are kept)
     or expired (its reset time passed, or without one older than a week; the
     old value is withheld, its measured and reset times and why no newer
@@ -1088,21 +1099,22 @@ def present(snap: dict[str, Any] | None, now: float, *, error: str | None = None
     if error in CLI_ACTIONS:
         schedule["action"] = CLI_ACTIONS[error]
     if snap is None:
-        if pending:
-            return {"available": False, "state": "pending", "note": "Checking weekly allowance", **schedule}
-        return {"available": False, "state": "unavailable", "note": error or missing, **schedule}
+        return {**reading(None, None, None, stale_after, now=now, error=error),
+                "available": False, "pending": pending, "note": error or ("Checking weekly allowance" if pending else missing),
+                **schedule}
     resets, measured = snap.get("resets_at"), snap["measured_at"]
-    expired = resets <= now if resets is not None else now - measured >= WEEK_SECONDS
-    if expired:
-        shown = {"available": False, "state": "expired", "note": "Weekly window has reset; a new reading is needed",
+    expires = resets if resets is not None else measured + WEEK_SECONDS
+    sample = reading(snap["remaining_percent"], snap["source"], measured, stale_after,
+                     now=now, expires_at=expires, error=error)
+    if sample["state"] == "expired":
+        shown = {**sample, "available": False, "note": "Weekly window has reset; a new reading is needed",
                  "last_measured_at": measured, **schedule}
         if resets is not None:
             shown["last_resets_at"] = resets
         if error:
             shown["refresh_error"] = error
         return shown
-    stale = bool(error) or (stale_after is not None and now - measured > stale_after)
-    return {"available": True, "state": "stale" if stale else "fresh", "stale": stale,
+    return {**sample, "available": True, "stale": sample["state"] == "stale",
             "remaining_percent": snap["remaining_percent"], "used_percent": snap["used_percent"],
             "resets_at": resets, "measured_at": measured, "source": snap["source"],
             "window_minutes": WEEK_MINUTES, "refresh_error": error, "stale_after_seconds": stale_after, **schedule}
@@ -1118,10 +1130,11 @@ class QuotaSource:
     def __init__(self, claude_file: Path | None, codex: CodexQuota | None,
                  wall: Callable[[], float] = time.time, *, worker: QuotaWorker | None = None,
                  stale_after: float | None = STALE_AFTER, claude_cli: ClaudeCliQuota | None = None,
-                 claude_worker: QuotaWorker | None = None):
+                 claude_worker: QuotaWorker | None = None, claude_sensor=None):
         self.claude_file, self.codex, self.wall = claude_file, codex, wall
         self.worker, self.stale_after = worker, stale_after
         self.claude_cli, self.claude_worker = claude_cli, claude_worker
+        self.claude_sensor = claude_sensor
 
     def start(self) -> None:
         for worker in (self.worker, self.claude_worker):
@@ -1134,9 +1147,24 @@ class QuotaSource:
                 worker.close()
 
     def _claude(self, now: float) -> dict[str, Any]:
-        line = load_snapshot(self.claude_file, "claude")
+        weekly = self.claude_sensor.weekly() if self.claude_sensor else None
+        sensor = None
+        if weekly:
+            measured, used, resets = weekly
+            sensor = present(snapshot("claude", CLAUDE_SENSOR_SOURCE, used, resets, measured),
+                             now, stale_after=CLAUDE_STALE_AFTER)
+            if sensor["state"] == "fresh":
+                return sensor
+        health = {}
+        line = load_snapshot(self.claude_file, "claude", health=health)
+        line_error = "Claude status-line quota snapshot could not be read" if health else None
+        if self.claude_sensor and line:
+            fallback = present(line, now, stale_after=self.stale_after)
+            if fallback["state"] == "fresh" or (self.claude_cli is None and
+                    (sensor is None or line["measured_at"] > sensor["measured_at"])):
+                return fallback
         if self.claude_cli is None:
-            return present(line, now, missing="No Claude Code status-line reading captured",
+            return sensor or present(line, now, error=line_error, missing="No Claude Code status-line reading captured",
                            stale_after=self.stale_after)
         state = self.claude_cli.peek()
         polled = state["snapshot"]
@@ -1146,13 +1174,16 @@ class QuotaSource:
         if shown is not None and shown["state"] == "fresh":
             return shown  # an older or replayed status-line value never replaces a fresh /usage reading
         if line is not None and (polled is None or line["measured_at"] > polled["measured_at"]):
-            fallback = present(line, now, stale_after=self.stale_after)
-            if fallback["state"] == "expired":  # no value shown: keep why /usage has not replaced it, and when
-                fallback = present(line, now, error=state["error"], stale_after=self.stale_after, **schedule)
+            fallback = present(line, now, stale_after=self.stale_after, **schedule)
+            fallback["primary_error"] = state["error"]
+            if state["error"] in CLI_ACTIONS:
+                fallback["action"] = CLI_ACTIONS[state["error"]]
+            if fallback["state"] == "expired" and state["error"]:
+                fallback["refresh_error"] = state["error"]
             return fallback
         if shown is not None:
             return shown
-        return present(None, now, error=state["error"], pending=not state["attempted"],
+        return present(None, now, error=state["error"] or line_error, pending=not state["attempted"] and not line_error,
                        missing="No Claude reading yet", **schedule)
 
     def payload(self) -> dict[str, Any]:

@@ -737,7 +737,7 @@ class QueueNotices(Exhausted):
     def test_a_real_failure_reaches_the_prompt_hook_once_and_the_mcp_tool_can_read_it(self):
         self.exhaust()
         port = self.httpd.server_address[1]
-        record = {"instance": "a" * 32, "port": port, "project": str(self.repo)}
+        record = self.register_companion()
         payload = {"hook_event_name": "UserPromptSubmit", "session_id": "s-1", "turn_id": "t-1", "prompt": "hello"}
         with mock.patch.object(local_mcp, "active_companions", return_value=[record]):
             listed = local_mcp.call_tool("get_queue_notices", {})
@@ -760,7 +760,7 @@ class QueueNotices(Exhausted):
 
     def test_outcomes_beyond_one_prompts_limit_wait_for_the_next_prompt_and_each_is_shown_once(self):
         port = self.httpd.server_address[1]
-        record = {"instance": "a" * 32, "port": port, "project": str(self.repo)}
+        record = self.register_companion()
         payload = {"hook_event_name": "UserPromptSubmit", "session_id": "s-1", "turn_id": "t-1", "prompt": "hello"}
         count = codex_bridge.MAX_PROMPT_NOTICES + 2
         outcomes = [{"key": f"{i}:{i}-w1:failed:unfinished", "task_id": i, "workflow_id": f"{i}-w1", "kind": "failed",

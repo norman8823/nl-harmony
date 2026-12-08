@@ -204,10 +204,10 @@ Resuming rechecks the existing consent and continues the same workflow without s
 Repository modes and Pause / Resume are the execution controls. An older global stop is migrated into pauses on
 the Managed repositories, preserving the hold while removing the global layer.
 
-**Start from chat.** A connected coding agent can do the same without a board click, through two MCP tools on the same services:
+**Start from chat.** A connected coding agent can offer or continue work through two MCP tools on the same services:
 
 - `offer_task_execution` (asked to "start task 80"): retrieves the card and returns its execution offer: scope, criteria, each role's model, the validation checks, the correction and retry limits and any local activation terms. Nothing launches. An unauthorized To Do task gets the same bound `task_execute` request a board Start records; a task that is already authorized is only shown. New work is first created with `start_task` (scope and acceptance criteria). A card that is only added to the backlog never gets an offer, and an undefined one gets preparation instead.
-- `decide_task_execution`: the user's explicit answer to exactly that offer. *Approve* is recorded `via: chat` and continues that same Start, which moves the card to In Progress. While another workflow, a recorder run, a local delivery or the branch check holds the checkout, it queues the task instead and reports the hold. *Defer* or *Request changes* starts nothing.
+- `decide_task_execution` can continue a grant already recorded by the operator. For a pending offer, open the linked Companion card and select *Approve*, *Defer* or *Request changes* there. The approval continues the same Start. If the checkout is busy, the task queues and shows the hold.
 - A repeated message or decision never starts work twice. An approval recorded before an interruption is continued, and a claim that was never dispatched is dispatched once. If the binding, definition or settings changed, nothing starts and a fresh offer is returned for a new decision. The board's own controls still decide the same request. Final acceptance, commit, merge and deployment stay separate gates.
 
 Before every provider start, including the first, the workflow re-reads the ticket and `harmony.json`. It stops without starting anything if any of these hold:
@@ -434,8 +434,7 @@ review" do not add a user requirement. Offers expose completion policy and its s
 
 An explicit user clarification is recorded separately through
 `nlh task completion-policy --task-id ID --expected-revision N --human-acceptance automatic --note "USER INSTRUCTION" --by NAME`
-(or `required`), the Companion `POST /api/tasks/ID/completion-policy` endpoint, or
-`set_task_completion_policy` in the local tools. This records the user instruction and
+(or `required`), or through the Companion operator session. This records the user instruction and
 provenance without altering prior offers, approvals, graph or execution history. Repeated
 requests are idempotent. For an already completed result, current validation, review,
 checkout and worker-settlement evidence are checked before reconciliation; missing or
@@ -468,10 +467,11 @@ present relevance is unverified. Structured review evidence is associated with i
 graph cycle and source stream; an earlier definition's passing review is historical.
 Direct Codex graph handoffs are labelled separately and create no model-run usage.
 
-Download logs exports retained task-owned records, public transcripts and evidence as a
-ZIP, including content beyond the report's excerpts. Its manifest identifies unavailable,
-redacted, malformed or size-limited records. HTML snapshots and copying serve separate
-reading purposes. Inspect and log downloads do not run models, checks or workflow
+**Download logs** exports a diagnostic summary and manifest. **Download with raw evidence**
+explicitly includes retained task-owned records, transcripts and screenshots. Review that
+archive before sharing it. Its manifest identifies unavailable, redacted, malformed or
+size-limited records. Copying the full report includes collapsed content. Inspect and
+downloads do not run models, checks or workflow
 transitions. The persistent Back control returns to the previous in-app view, or Tasks
 for a direct link.
 
@@ -665,8 +665,8 @@ checks remain separate defense-in-depth checks.
 
 An explicit user instruction such as “five additional provider minutes” can extend
 an existing authorized execution without replacing its original terms or resetting
-usage. `record_budget_extension` (Companion `POST /api/tasks/ID/budget/authorize`,
-or `nlh task extend-budget`) records the exact increment, original execution SHA,
+usage. The existing Companion budget approval or `nlh task extend-budget`
+records the exact increment, original execution SHA,
 current task revision, stable user-decision reference and quoted instruction.
 An offer argument alone is not consent. Recording authorization launches nothing.
 Repeat the same decision reference across retries and interfaces; it reconciles

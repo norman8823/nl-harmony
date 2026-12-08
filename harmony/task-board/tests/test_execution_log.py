@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 from harmony import execution_log as log
 from test_board_observability import BoardFixture
 import test_companion_ui as ui
@@ -40,6 +41,7 @@ class Projection(unittest.TestCase):
         path=self.r/'5-w1-write.stream.jsonl'
         path.write_text(json.dumps({'type':'assistant','message':{'content':[{'type':'thinking','thinking':'private'}]}})+'\nmalformed-secret\n')
         self.assertEqual(self.read()['lines'],[])
+        self.assertEqual(self.read()['read_health'], {'logs': 2})  # one malformed line and one missing recorded stream
         (self.r/'5-w1-review.json').write_text(json.dumps({'task_id':'6','run_id':'5-w1-review'}))
         (self.r/'5-w1-review.stream.jsonl').write_text(json.dumps({'type':'error','message':'OTHER TASK'})+'\n')
         self.assertEqual(self.read()['lines'],[])
@@ -53,6 +55,16 @@ class Projection(unittest.TestCase):
         self.assertTrue(all(x['source']=='Coordinator' for x in result['lines']))
         path.unlink();outside=self.root/'secret';outside.write_text('secret\n');path.symlink_to(outside)
         self.assertEqual(self.read()['lines'],[])
+
+    def test_early_eof_during_a_log_read_counts_once(self):
+        path = self.r / 'truncated.stream.jsonl'
+        path.write_text('line\n')
+        info = path.stat()
+        health = {}
+        with mock.patch.object(log.os, 'fstat', return_value=info):
+            path.write_text('')
+            self.assertEqual(list(log.retained_lines(path, info.st_size, info.st_dev, info.st_ino, True, health=health)), [])
+        self.assertEqual(health, {'logs': 1})
 
     def test_nested_private_channels_corrupt_metadata_and_unbounded_files_are_unavailable(self):
         path=self.r/'5-w1-write.stream.jsonl'

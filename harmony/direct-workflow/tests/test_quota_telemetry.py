@@ -108,6 +108,33 @@ class CodexParsing(unittest.TestCase):
 
 
 class Presenting(unittest.TestCase):
+    def test_sensor_quota_uses_provider_reset_and_falls_back_without_sensor(self):
+        from unittest.mock import Mock
+        sensor = Mock()
+        sensor.weekly.return_value = (NOW, 29, NOW + 120)
+        clock = [NOW + 1]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / ".workflow/telemetry/claude-quota.json"
+            source = qt.QuotaSource(path, None, wall=lambda: clock[0], claude_sensor=sensor)
+            reading = source.payload()["providers"]["claude"]
+            self.assertEqual((reading["state"], reading["value"], reading["source"]), ("fresh", 71, qt.CLAUDE_SENSOR_SOURCE))
+            clock[0] = NOW + 120
+            expired = source.payload()["providers"]["claude"]
+            self.assertEqual((expired["state"], expired["value"]), ("expired", None))
+            qt.save_snapshot(path, qt.snapshot("claude", qt.CLAUDE_SOURCE, 40, RESET, clock[0]))
+            sensor.weekly.return_value = None
+            fallback = source.payload()["providers"]["claude"]
+            self.assertEqual((fallback["state"], fallback["value"], fallback["source"]), ("fresh", 60, qt.CLAUDE_SOURCE))
+
+    def test_932_hour_old_reading_never_returns_a_value(self):
+        for reset in (None, NOW + 10 * 3600):
+            snap = qt.snapshot("claude", qt.CLAUDE_CLI_SOURCE, 36.0, reset, NOW)
+            reading = qt.present(snap, NOW + 932 * 3600, stale_after=qt.CLAUDE_STALE_AFTER,
+                                 error=qt.CLI_TIMEOUT)
+            self.assertEqual((reading["state"], reading["value"], reading["measured_at"], reading["max_age"]),
+                             ("expired", None, NOW, qt.CLAUDE_STALE_AFTER))
+            self.assertNotIn("remaining_percent", reading)
+
     def test_current_expired_and_stale_semantics(self):
         snap = qt.snapshot("codex", qt.CODEX_SOURCE, 29.0, RESET, NOW)
         shown = qt.present(snap, NOW + 60)
@@ -115,13 +142,15 @@ class Presenting(unittest.TestCase):
                          (True, 71.0, NOW, None))
         self.assertEqual((shown["state"], shown["stale"]), ("fresh", False))
         expired = qt.present(snap, RESET)
-        self.assertEqual(expired, {"available": False, "state": "expired",
+        self.assertEqual(expired, {"value": None, "source": qt.CODEX_SOURCE, "measured_at": NOW, "max_age": qt.STALE_AFTER, "error": None,
+                                   "available": False, "state": "expired",
                                    "note": "Weekly window has reset; a new reading is needed", "last_measured_at": NOW,
                                    "last_resets_at": RESET})
         # After a reset the old value is withheld; why no newer reading replaced it, and when the
         # collector last tried and will next try, are kept (attempt times, not measurement times).
         failed = qt.present(snap, RESET + 5, error=qt.CLI_NO_WEEKLY, checked_at=RESET + 1, next_check_at=RESET + 301)
-        self.assertEqual(failed, {"available": False, "state": "expired",
+        self.assertEqual(failed, {"value": None, "source": qt.CODEX_SOURCE, "measured_at": NOW, "max_age": qt.STALE_AFTER, "error": qt.CLI_NO_WEEKLY,
+                                  "available": False, "state": "expired",
                                   "note": "Weekly window has reset; a new reading is needed", "last_measured_at": NOW,
                                   "last_resets_at": RESET, "refresh_error": qt.CLI_NO_WEEKLY,
                                   "checked_at": RESET + 1, "next_check_at": RESET + 301,
@@ -139,15 +168,15 @@ class Presenting(unittest.TestCase):
         stale = qt.present(snap, NOW + 60, error="Codex app-server timed out")
         self.assertEqual((stale["available"], stale["state"], stale["refresh_error"], stale["measured_at"]),
                          (True, "stale", "Codex app-server timed out", NOW))
-        self.assertEqual(qt.present(None, NOW, error="Codex CLI not found"),
-                         {"available": False, "state": "unavailable", "note": "Codex CLI not found"})
+        error = qt.present(None, NOW, error="Codex CLI not found")
+        self.assertEqual((error["state"], error["value"], error["note"]), ("unreadable", None, "Codex CLI not found"))
         # Old without an error (about two refresh intervals): last value kept, marked stale.
         old = qt.present(snap, NOW + qt.STALE_AFTER + 1)
         self.assertEqual((old["state"], old["remaining_percent"], old["measured_at"]), ("stale", 71.0, NOW))
         self.assertEqual(qt.present(snap, NOW + qt.STALE_AFTER)["state"], "fresh")
         # The first check has not finished: pending, never "unavailable".
-        self.assertEqual(qt.present(None, NOW, pending=True),
-                         {"available": False, "state": "pending", "note": "Checking weekly allowance"})
+        pending = qt.present(None, NOW, pending=True)
+        self.assertEqual((pending["state"], pending["pending"], pending["note"]), ("absent", True, "Checking weekly allowance"))
 
 
 class Clock:
@@ -398,7 +427,7 @@ class BackgroundCollection(unittest.TestCase):
             return made[-1]
 
         source, codex, worker = self.source(spawn)
-        self.assertEqual(source.payload()["providers"]["codex"]["state"], "pending")  # not started: no read
+        self.assertEqual(source.payload()["providers"]["codex"]["pending"], True)  # not started: no read
         self.assertEqual(codex.reads, 0)
         source.start()
         self.wait_for(lambda: codex.reads >= 3)
@@ -427,7 +456,7 @@ class BackgroundCollection(unittest.TestCase):
         started = time.monotonic()
         shown = source.payload()["providers"]["codex"]
         self.assertLess(time.monotonic() - started, 0.2)
-        self.assertEqual(shown, {"available": False, "state": "pending", "note": "Checking weekly allowance"})
+        self.assertEqual((shown["state"], shown["pending"], shown["note"]), ("absent", True, "Checking weekly allowance"))
         release.set()
         self.wait_for(lambda: source.payload()["providers"]["codex"]["state"] == "fresh")
         for _ in range(20):
@@ -678,13 +707,15 @@ class ClaudeSnapshot(unittest.TestCase):
     def test_quota_source_payload(self):
         qt.save_snapshot(self.file, qt.snapshot("claude", qt.CLAUDE_SOURCE, 36.0, RESET, NOW))
         payload = qt.QuotaSource(self.file, None, wall=lambda: NOW + 10).payload()["providers"]
-        self.assertEqual(payload["codex"], {"available": False, "state": "unavailable", "note": "Codex reading is turned off"})
+        self.assertEqual((payload["codex"]["state"], payload["codex"]["note"]), ("absent", "Codex reading is turned off"))
         self.assertEqual((payload["claude"]["available"], payload["claude"]["remaining_percent"]), (True, 64.0))
         expired = qt.QuotaSource(self.file, None, wall=lambda: RESET + 1).payload()["providers"]["claude"]
         self.assertFalse(expired["available"])
         none = qt.QuotaSource(self.tmp / "absent.json", None, wall=lambda: NOW).payload()["providers"]["claude"]
-        self.assertEqual(none, {"available": False, "state": "unavailable",
-                                "note": "No Claude Code status-line reading captured"})
+        self.assertEqual((none["state"], none["note"]), ("absent", "No Claude Code status-line reading captured"))
+        self.file.write_text("malformed quota snapshot")
+        invalid = qt.QuotaSource(self.file, None, wall=lambda: NOW).payload()["providers"]["claude"]
+        self.assertEqual(invalid["state"], "unreadable")
 
 
 # --- Claude CLI /usage -----------------------------------------------------------
@@ -1077,7 +1108,7 @@ class ClaudeUsageSharing(ClaudeUsageFixture):
         self.assertEqual((state["snapshot"], state["error"]), (None, qt.CLI_FAILED))
         shown = qt.QuotaSource(None, None, wall=self.wall, claude_cli=reader).payload()["providers"]["claude"]
         self.assertEqual((shown["state"], shown["note"], shown["action"]),
-                         ("unavailable", qt.CLI_FAILED, qt.CLI_ACTIONS[qt.CLI_FAILED]))
+                         ("unreadable", qt.CLI_FAILED, qt.CLI_ACTIONS[qt.CLI_FAILED]))
         self.clock.t += 60
         reader.state()
         self.assertEqual(len(attempts), 1)  # bounded: not retried before the interval
@@ -1190,10 +1221,10 @@ class ClaudeSourceChoice(unittest.TestCase):
         # First poll pending: the status line meanwhile; nothing at all: pending, then the reason.
         self.assertEqual(self.shown(FakeCli(attempted=False), NOW + 70)["used_percent"], 16.0)
         self.line.unlink()
-        self.assertEqual(self.shown(FakeCli(attempted=False), NOW)["state"], "pending")
-        self.assertEqual(self.shown(FakeCli(error=qt.CLI_NEEDS_SETUP), NOW),
-                         {"available": False, "state": "unavailable", "note": qt.CLI_NEEDS_SETUP,
-                          "action": qt.CLI_ACTIONS[qt.CLI_NEEDS_SETUP]})
+        self.assertEqual(self.shown(FakeCli(attempted=False), NOW)["pending"], True)
+        failed = self.shown(FakeCli(error=qt.CLI_NEEDS_SETUP), NOW)
+        self.assertEqual((failed["state"], failed["note"], failed["action"]),
+                         ("unreadable", qt.CLI_NEEDS_SETUP, qt.CLI_ACTIONS[qt.CLI_NEEDS_SETUP]))
         stale = self.shown(FakeCli(polled, qt.CLI_RATE_LIMITED), NOW + 100)
         self.assertEqual((stale["state"], stale["used_percent"], stale["measured_at"]), ("stale", 17.0, NOW))
 
@@ -1204,14 +1235,16 @@ class ClaudeSourceChoice(unittest.TestCase):
         cli = FakeCli(error=qt.CLI_NEEDS_SETUP)
         cli.state.update(checked_at=RESET + 50, next_check_at=RESET + 350)
         shown = self.shown(cli, RESET + 60)
-        self.assertEqual(shown, {"available": False, "state": "expired",
+        self.assertEqual(shown, {"value": None, "source": qt.CLAUDE_SOURCE, "measured_at": NOW, "max_age": qt.STALE_AFTER, "error": None,
+                                 "primary_error": qt.CLI_NEEDS_SETUP, "available": False, "state": "expired",
                                  "note": "Weekly window has reset; a new reading is needed",
                                  "last_measured_at": NOW, "last_resets_at": RESET,
                                  "refresh_error": qt.CLI_NEEDS_SETUP, "action": qt.CLI_ACTIONS[qt.CLI_NEEDS_SETUP],
                                  "checked_at": RESET + 50, "next_check_at": RESET + 350})
         # A current status-line value is still shown as its own reading, untouched by the /usage error.
         current = self.shown(cli, NOW + 60)
-        self.assertEqual((current["state"], current["used_percent"], current["refresh_error"]), ("fresh", 16.0, None))
+        self.assertEqual((current["state"], current["used_percent"], current["refresh_error"], current["primary_error"]),
+                         ("fresh", 16.0, None, qt.CLI_NEEDS_SETUP))
 
 
 class RealPty(unittest.TestCase):

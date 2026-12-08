@@ -173,11 +173,14 @@ import contextlib
 import datetime as _dt
 import functools
 import hashlib
+import hmac
 import html
 import json
 import os
 import posixpath
 import re
+import shutil
+import secrets
 import subprocess
 import sys
 import threading
@@ -192,7 +195,7 @@ sys.path.insert(0, str(HERE))
 import store  # noqa: E402
 from harmony import onboarding, execution_report, local_mcp, task_execution, task_cancellation, task_readiness  # noqa: E402
 from harmony import task_branches, task_chat, task_continuation, task_evidence, task_outcome, task_queue  # noqa: E402
-from harmony import claude_tracking  # noqa: E402
+from harmony import __version__, claude_sensor, claude_tracking, observability_freshness  # noqa: E402
 from harmony import project_settings, task_projects  # noqa: E402
 from harmony.task_projects import card_projects, project_references  # noqa: E402
 
@@ -211,6 +214,22 @@ except ImportError:  # pragma: no cover
 
 HOST = "127.0.0.1"
 PORT = 8765
+
+
+@functools.lru_cache(maxsize=1)
+def installed_cli_version(_minute: int) -> str | None:
+    """Use the same installed command the operator runs, even for a source Companion."""
+    cli = shutil.which("nlh")
+    if cli is None:
+        return None
+    env = {key: value for key, value in os.environ.items() if key not in ("PYTHONPATH", "PYTHONHOME")}
+    try:
+        result = subprocess.run([cli, "--version"], env=env, capture_output=True, text=True, check=True, timeout=2)
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return None
+    match = re.fullmatch(r"nlh ([a-zA-Z0-9][a-zA-Z0-9.+-]{0,39})", result.stdout.strip())
+    return match[1] if match else None
+
 
 STATIC = HERE / "static"
 STATIC_FILES = {
@@ -263,7 +282,7 @@ def runtime_report(board) -> dict:
         except OSError:
             continue
         served[url_path] = path.relative_to(RUNTIME_ROOT).as_posix()
-    return {"kind": task_evidence.RUNTIME_KIND, "project": str(Path(board.project_root).resolve()),
+    return {"kind": task_evidence.RUNTIME_KIND, "build_version": __version__, "project": str(Path(board.project_root).resolve()),
             "root": str(RUNTIME_ROOT), "files": files, "served": served}
 
 
@@ -596,42 +615,105 @@ def card_elapsed(card: dict, ledger: dict, summary: dict, live: list) -> dict | 
             "ended_at": end.isoformat() if terminal else None}
 
 
-def read_graph(workflow: Path, task_id: str) -> dict | None:
+def read_graph(workflow: Path, task_id: str, *, health=None) -> dict | None:
     # The id comes from a run record; only a plain id may name a file.
     if not run_observability.recorder.RUN_ID_RE.match(task_id):
         return None
     try:
         graph = json.loads((workflow / "graphs" / f"{task_id}.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return None
-    return graph if isinstance(graph, dict) else None
+    except (OSError, ValueError, RecursionError):
+        graph = None
+    if (isinstance(graph, dict) and isinstance(graph.get("nodes"), list)
+            and all(isinstance(node, dict) for node in graph["nodes"])):
+        return graph
+    observability_freshness.note_failure(health, "graphs")
+    return None
 
 
-def observability_payload(workflow: Path, runs_dir: Path | None, cards: list[dict]) -> dict:
+def _claude_sensor_payload(sensor, health):
+    status = sensor.health() if sensor else {"down": 0, "unreadable": 0}
+    if status["unreadable"]:
+        observability_freshness.note_failure(health, "Claude sensor files", status["unreadable"])
+    if sensor:
+        setup = claude_sensor.setup_status() or sensor.startup_setup
+        if setup.get("reason"):
+            status["setup_reason"] = setup["reason"]
+        if setup.get("state") == "installed":
+            status["restart_sessions"] = sensor.sessions_without_heartbeat()
+    return status
+
+
+def _claude_sensor_links(snapshot):
+    direct = {}
+    for _, record in snapshot:
+        tracking = record.get("interactive_tracking")
+        if not isinstance(tracking, dict):
+            continue
+        identity = record.get("session_id")
+        session = identity.get("value") if isinstance(identity, dict) else None
+        if session is None:
+            session = str(record.get("run_id", "")).removeprefix("claude-interactive-").split("-task-", 1)[0]
+        if not isinstance(session, str) or not claude_sensor.SESSION.fullmatch(session):
+            continue
+        prior = direct.get(session, {})
+        if tracking.get("observed", 0) >= (prior.get("interactive_tracking") or {}).get("observed", 0):
+            direct[session] = record
+    links = {}
+    for session, record in direct.items():
+        links.setdefault(str(record.get("task_id")), []).append(session)
+    return links
+
+
+def observability_payload(workflow: Path, runs_dir: Path | None, cards: list[dict], *, sensor=None) -> dict:
     """Per-task observability from the shared library; the server computes nothing itself."""
     if runs_dir is None or run_observability is None:
         return {"available": False, "tasks": []}
     titles = {str(card["id"]): card for card in cards}
-    snapshot = run_observability.record_snapshot(runs_dir)
-    task_ids = run_observability.task_ids_with_records(runs_dir, snapshot=snapshot)
-    tasks = [_task_view(workflow, runs_dir, task_id, titles.get(task_id), snapshot=snapshot) for task_id in task_ids]
+    health = {}
+    snapshot = run_observability.record_snapshot(runs_dir, health=health)
+    links = _claude_sensor_links(snapshot) if sensor else {}
+    task_ids = sorted(set(run_observability.task_ids_with_records(runs_dir, snapshot=snapshot)) | set(links))
+    tasks = [_task_view(workflow, runs_dir, task_id, titles.get(task_id), snapshot=snapshot, health=health,
+                        sensor=sensor, sessions=links.get(task_id, ()))
+             for task_id in task_ids]
+    tasks = [view for view in tasks if view["live"] or view["summary"]["run_count"] or view.get("claude_sensor")]
+    for task_id in titles.keys() - set(task_ids):
+        read_graph(workflow, task_id, health=health)
     # Running work first, then the most recently started.
     def latest(view: dict) -> str:
         return max([run.get("started_at") or "" for run in view["live"] + view["summary"]["runs"]] or [""])
 
     tasks.sort(key=latest, reverse=True)
     tasks.sort(key=lambda view: any(run["state"] != "interrupted" for run in view["live"]), reverse=True)
-    return {"available": True, "runs_dir": str(runs_dir), "tasks": tasks}
+    return {"available": True, "runs_dir": str(runs_dir), "tasks": tasks, "read_health": health,
+            "sensor_health": _claude_sensor_payload(sensor, health)}
 
 
-def _task_view(workflow: Path, runs_dir: Path, task_id: str, card: dict | None, *, snapshot=None) -> dict:
-    view = run_observability.task_observability(runs_dir, task_id, graph=read_graph(workflow, task_id), snapshot=snapshot)
+def _task_view(workflow: Path, runs_dir: Path, task_id: str, card: dict | None, *, snapshot=None, health=None,
+               sensor=None, sessions=()) -> dict:
+    graph_health = {}
+    graph = read_graph(workflow, task_id, health=graph_health)
+    view = run_observability.task_observability(runs_dir, task_id, graph=graph, snapshot=snapshot)
+    view["graph_state"] = "unreadable" if graph_health else "absent" if graph is None else "fresh"
+    if graph_health:
+        observability_freshness.note_failure(health, "graphs")
     view["title"] = card["title"] if card else None
     view["status"] = card["status"] if card else None
+    if sensor:
+        for run in view["live"]:
+            session = run.get("session_id")
+            if run.get("provider") == "claude" and session:
+                run["claude_sensor"] = sensor.sample(session, since=observability_freshness.timestamp(run.get("started_at")))
+        attached = [sensor.sample(session) for session in sessions]
+        attached = [sample for sample in attached if sample["state"] != "absent"]
+        if attached:
+            view["claude_sensor"] = max(attached, key=lambda sample: (sample["state"] == "fresh", sample["measured_at"] or 0))
     return view
 
 
-def task_observability_payload(workflow: Path, runs_dir: Path | None, card: dict | None, task_id: str) -> dict:
+def task_observability_payload(workflow: Path, runs_dir: Path | None, card: dict | None, task_id: str, *, sensor=None) -> dict:
     """One task's entry of `observability_payload` (None when it has no records), and every live run.
 
     `live` is all Harmony-managed running records, so the header's run state stays whole while Inspect
@@ -639,12 +721,16 @@ def task_observability_payload(workflow: Path, runs_dir: Path | None, card: dict
     """
     if runs_dir is None or run_observability is None:
         return {"available": False, "task": None, "live": []}
-    view = _task_view(workflow, runs_dir, task_id, card)
+    health = {}
+    snapshot = run_observability.record_snapshot(runs_dir, health=health)
+    sessions = _claude_sensor_links(snapshot).get(task_id, ()) if sensor else ()
+    view = _task_view(workflow, runs_dir, task_id, card, snapshot=snapshot, health=health, sensor=sensor, sessions=sessions)
     # observability_payload lists a task only when a completed or running record names it.
-    if not view["summary"]["runs"] and not view["live"]:
+    if not view["summary"]["runs"] and not view["live"] and not view.get("claude_sensor"):
         view = None
     return {"available": True, "runs_dir": str(runs_dir), "task": view,
-            "live": run_observability.live_runs(runs_dir)}
+            "live": run_observability.live_runs(runs_dir, snapshot=snapshot), "read_health": health,
+            "sensor_health": _claude_sensor_payload(sensor, health)}
 
 
 def _final_review_hold(execution: dict | None) -> str | None:
@@ -717,25 +803,49 @@ class Handler(BaseHTTPRequestHandler):
         self._json(code, {"ok": False, "error": message, **extra})
 
     def _guard(self) -> bool:
-        """Refuse anything that did not come from this loopback page.
-
-        A Host or Origin check is what stops a page in another tab from driving
-        this server through the browser (DNS rebinding, cross-site POST).
-        """
+        """Apply browser-origin checks and authenticate the local client."""
         port = self.server.server_address[1]
-        host = (self.headers.get("Host") or "").strip().lower()
-        if host not in allowed_hosts(port):
-            self._error(403, f"refused: unexpected Host header {host!r}; open {self.server.url}")
+        hosts = self.headers.get_all("Host", [])
+        if len(hosts) != 1 or hosts[0].strip().lower() not in allowed_hosts(port):
+            self._error(403, f"refused: unexpected Host header; open {self.server.url}")
             return False
-        origin = self.headers.get("Origin")
-        if origin and origin.strip().lower() not in allowed_origins(port):
-            self._error(403, f"refused: cross-origin request from {origin!r}")
+        origins = self.headers.get_all("Origin", [])
+        if len(origins) > 1 or origins and origins[0].strip().lower() not in allowed_origins(port):
+            self._error(403, "refused: cross-origin request")
             return False
         if self.command in ("POST", "PATCH"):
             kind = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
             if kind != "application/json":
                 self._error(415, "refused: this API only accepts application/json")
                 return False
+        path = self.path.partition("?")[0]
+        method = "GET" if self.command == "HEAD" else self.command
+        if method == "GET" and (path in STATIC_FILES or path == HELP_PATH):
+            return True
+        credentials = self.headers.get_all("Authorization", [])
+        if len(credentials) != 1:
+            self._error(401, "Companion authentication required. Open Companion using the Harmony launcher.")
+            return False
+        credential = credentials[0].encode("utf-8")
+        self.operator = hmac.compare_digest(credential, b"Bearer " + self.server.operator_token.encode("ascii"))
+        if self.operator:
+            return True
+        if not hmac.compare_digest(credential, b"Bearer " + self.server.agent_token.encode("ascii")):
+            self._error(401, "Companion session expired. Reopen Companion using the Harmony launcher.")
+            return False
+        # The shipped adapter's operations. New routes need an explicit choice
+        # here before a machine credential can use them.
+        agent_routes = {
+            "GET": r"/api/(?:harmony-connection|mcp-status(?:/adapters)?|runtime|board|queue(?:/notices)?|tasks/[0-9]+/(?:checkpoint|readiness))",
+            "POST": r"/api/(?:mcp-status|claude-tracking|projects/discover|queue/notices|tasks/start|tasks/[0-9]+/(?:complete|definition/(?:propose|prepare)|chat/(?:offer|decide)))",
+            "PATCH": r"/api/tasks/[0-9]+(?:/checkpoint)?",
+        }
+        if not re.fullmatch(agent_routes.get(method, r"(?!)"), path):
+            remedy = ("Use Companion or nlh task extend-budget." if path.endswith("/budget/authorize") else
+                      "Use nlh task completion-policy." if path.endswith("/completion-policy") else
+                      "Open the task in Companion.")
+            self._error(403, f"This operation requires the operator. {remedy}")
+            return False
         return True
 
     def _body(self) -> dict:
@@ -824,8 +934,11 @@ class Handler(BaseHTTPRequestHandler):
         console = re.fullmatch(r"/api/execution-log/([1-9][0-9]{0,8})", path)
         if console:
             from harmony import execution_log
+            activity = [run for run in self._live()
+                        if run["task_id"] == console[1] and run_observability.confirmed_running(run)]
             self._json(200, {"ok": True, **execution_log.payload(
                 self.board.workflow, self.server.execution_runs_dir, console[1],
+                activities=activity,
                 cursor=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("cursor", [None])[0])})
             return
         # Inspect's scoped reads: the selected task only, never every card or every task's records.
@@ -838,12 +951,15 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 task_id = bundle[1]
                 self.board.read_ticket(int(task_id))
-                data, manifest = execution_report.export_bundle(self.board.workflow, self.server.execution_runs_dir, task_id)
+                expanded = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("include_evidence") == ["1"]
+                data, manifest = execution_report.export_bundle(self.board.workflow, self.server.execution_runs_dir, task_id,
+                                                                include_evidence=expanded)
             except (store.StoreError, ValueError) as exc:
                 self._error(getattr(exc, "code", 400), str(exc))
                 return
+            filename = "raw-evidence" if expanded else "logs"
             self._send(200, data, "application/zip", headers={
-                "Content-Disposition": f'attachment; filename="Harmony-Task-{task_id}-logs.zip"',
+                "Content-Disposition": f'attachment; filename="Harmony-Task-{task_id}-{filename}.zip"',
                 "X-Harmony-Unavailable-Records": str(len(manifest["unavailable"]))})
             return
         if path.startswith("/api/inspect/"):
@@ -857,7 +973,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/observability":
             payload = observability_payload(self.board.workflow, self.server.runs_dir,  # type: ignore[attr-defined]
-                                            self.board.cards())
+                                            self.board.cards(), sensor=self.server.claude_sensor)
             self._json(200, {"ok": True, "generated_at": now_iso(), **payload})
             return
         if path == "/api/quota":
@@ -1141,6 +1257,9 @@ class Handler(BaseHTTPRequestHandler):
             raise store.StoreError("This Claude hook belongs to a different Companion", code=409)
         session, cwd = event.get("session"), event.get("cwd")
         observed, usage, name = event.get("observed"), event.get("usage"), event.get("event")
+        unreadable = event.get("unreadable_transcript")
+        if unreadable is not None and (type(unreadable) is not int or not 0 <= unreadable <= 2**31 - 1):
+            raise store.StoreError("Invalid Claude transcript health count")
         if (not isinstance(session, str) or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", session)
                 or not isinstance(cwd, str) or not Path(cwd).is_absolute()
                 or name not in claude_tracking.EVENTS or type(observed) is not int or observed <= 0
@@ -1226,18 +1345,41 @@ class Handler(BaseHTTPRequestHandler):
             if store.cancellation(self.board.read_ticket(int(record['task_id']))) is not None:
                 return {"task_id": None, "reason": "task_cancelled"}
             tracking = record["interactive_tracking"]
+            record["session_id"] = {"value": session, "source": "Claude Code task linkage"}
+            if unreadable is not None:
+                record["unreadable_transcript"] = unreadable
+            sensor = self.server.claude_sensor
+            sensor_active = any(row["interactive_tracking"].get("usage_authority") == "sensor"
+                                for row in records.values()) or sensor.sample(session)["value"] is not None
+            if sensor_active:
+                tracking["usage_authority"] = "sensor"
+                # This session may have started on an older Companion. Keep
+                # legacy counters for inspection, outside the usage aggregates.
+                for row in [*records.values(), record]:
+                    tokens = row.get("tokens") or {}
+                    if tokens.get("source") not in {"claude_code.transcript", "Claude sensor and transcript"}:
+                        continue
+                    row["interactive_tracking"]["previous_usage"] = row.pop("tokens")
+                    if row is not record:
+                        store._replace_atomically(self.server.runs_dir / f"{row['run_id']}.json", row)
             if name == "UserPromptSubmit":
-                tracking["baseline"] = usage if usage is not None else [0] * len(claude_tracking.COUNTERS)
-            elif usage is not None and tracking.get("baseline") is not None:
-                delta = [current - prior for current, prior in zip(usage, tracking["baseline"])]
-                if all(value >= 0 for value in delta):
-                    tokens = record.setdefault("tokens", {"source": "claude_code.transcript",
-                                                          "scope": "observed direct session turns"})
+                tracking["sensor_started"] = observed
+                tracking["baseline"] = (None if sensor_active or (unreadable and usage is None) else
+                                        usage if usage is not None else [0] * len(claude_tracking.COUNTERS))
+            else:
+                start = tracking.get("sensor_started")
+                source = claude_sensor.SOURCE if sensor_active else "claude_code.transcript"
+                delta = sensor.turn_usage(session, start, observed) if sensor_active and start else None
+                if not sensor_active and usage is not None and tracking.get("baseline") is not None:
+                    delta = [current - prior for current, prior in zip(usage, tracking["baseline"])]
+                if delta is not None and all(value >= 0 for value in delta):
+                    tokens = record.setdefault("tokens", {"source": source, "scope": "observed direct session turns"})
                     for field, value in zip(claude_tracking.COUNTERS, delta):
                         tokens[field] = tokens.get(field, 0) + value
                     record.pop("status", None)
                     record["ended_at"] = now_iso()
                     tracking["baseline"] = usage
+                    tracking.pop("sensor_started", None)
             tracking["observed"] = observed
             path = self.server.runs_dir / f"{record['run_id']}.json"
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1843,7 +1985,7 @@ class Handler(BaseHTTPRequestHandler):
                                          run_only=payload.get("run_only"), **common)
             else:
                 result = task_chat.decide(self.board, self.server.execution_config(), task_id,  # type: ignore[attr-defined]
-                                          **{key: payload.get(key) for key in fields}, **common)
+                                          operator=self.operator, **{key: payload.get(key) for key in fields}, **common)
         except store.StaleEdit as exc:
             self._error(exc.code, exc.message, stale=True, stored_revision=exc.actual)
             return
@@ -2002,7 +2144,14 @@ class Handler(BaseHTTPRequestHandler):
             live = self._live() if live is None else live
             if not read_only:
                 task_queue.reconcile(self.board, live, now_iso())
-            return task_queue.view(self.board, self.server.execution_config(), live)  # type: ignore[attr-defined]
+            queue = task_queue.view(self.board, self.server.execution_config(), live)  # type: ignore[attr-defined]
+            control = queue.get("orchestration")
+            if control:
+                now = time.time()
+                control["reading"] = observability_freshness.reading(
+                    {"state": control["state"], "system_state": control.get("system_state")}, "workflow coordinator",
+                    now, observability_freshness.LIVE_MAX_AGE, now=now)
+            return queue
         except Exception as exc:  # noqa: BLE001
             return {"available": False, "state": "unreadable", "entries": [], "revision": None,
                     "message": f"The execution queue cannot be shown ({exc}); nothing is started from it"}
@@ -2239,7 +2388,7 @@ class Handler(BaseHTTPRequestHandler):
             except store.StoreError:
                 label = None  # run records may name a task with no ticket
             payload = task_observability_payload(self.board.workflow, self.server.runs_dir, label,  # type: ignore[attr-defined]
-                                                 str(task_id))
+                                                 str(task_id), sensor=self.server.claude_sensor)
         except store.StoreError as exc:
             self._error(exc.code, exc.message)
             return
@@ -2384,7 +2533,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _board_payload(self) -> dict:
         runs_dir = self.server.runs_dir  # type: ignore[attr-defined]
-        snapshot = run_observability.record_snapshot(runs_dir) if runs_dir is not None and run_observability else []
+        health = {}
+        snapshot = run_observability.record_snapshot(runs_dir, health=health) if runs_dir is not None and run_observability else []
         live = run_observability.live_runs(runs_dir, snapshot=snapshot) if runs_dir is not None and run_observability else []
         # Only the recorder proof moves a task to In Progress; the store re-checks it and every hold.
         for run in live:
@@ -2404,11 +2554,14 @@ class Handler(BaseHTTPRequestHandler):
                                   scoped=self.board.for_task(card['id'], projects=projects)) for card in cards]
         for card in cards:
             card["project_path"] = projects[card["id"]]
+            read_graph(self.board.workflow, str(card["id"]), health=health)
         return {
             # Polls never launch or settle; they only drop queue state the task's records have overtaken.
             "queue": self._queue_view(execution_live),
             "ok": True,
             "generated_at": now_iso(),
+            "read_health": health,
+            "sensor_health": _claude_sensor_payload(self.server.claude_sensor, health),
             "stages": list(store.STAGES),
             "workflow_dir": str(self.board.workflow),
             # Add task uses the repo's intake allocator when it is installed,
@@ -2427,7 +2580,7 @@ class Handler(BaseHTTPRequestHandler):
         }
 
     def _board_card(self, card: dict, live: list, execution_live: list, fingerprint=None, *, read_only=False,
-                    record_reader=None, scoped=None, snapshot=None) -> dict:
+                    record_reader=None, scoped=None, snapshot=None, prepare_final_review=False) -> dict:
         """One board card with its execution, metrics and outcome, as the board shows it."""
         runs_dir = self.server.runs_dir  # type: ignore[attr-defined]
         execution_runs = self.server.execution_runs_dir  # type: ignore[attr-defined]
@@ -2446,10 +2599,17 @@ class Handler(BaseHTTPRequestHandler):
         scoped = scoped or self.board
         execution = task_execution.execution_view(self.board.workflow, execution_runs, card["id"], live=execution_live,
                                                   board=scoped, ledger=ledger if not ledger.get('unreadable') else None)
+        if execution and execution.get("recorder_activity"):
+            activity = {run["run_id"]: run.get("activity") or {} for run in execution_live
+                        if str(run.get("task_id")) == str(card["id"])}
+            for run in execution["recorder_activity"]:
+                sample = activity.get(run["run_id"])
+                if sample:
+                    run["telemetry_state"] = observability_freshness.activity_summary(sample)
         from harmony import task_continuation
         terms = task_continuation.launched_terms(scoped.read_ticket(card["id"]), ledger.get("active"))
         returned = (terms or {}).get("kind") == task_continuation.RETURN_FOR_CORRECTIONS
-        if not read_only or returned:
+        if not read_only or returned or prepare_final_review:
             card = self._reconcile_final_review(card, execution)
         if returned:
             card["correction_result"] = True
@@ -2498,7 +2658,8 @@ class Handler(BaseHTTPRequestHandler):
         project_path = card_projects([card], self.board.project_root, runs_dir, record_reader,
                                      known_paths=known_paths)[task_id]
         scoped = self.board.for_task(task_id, projects={task_id: project_path})
-        card = self._board_card(card, live, execution_live, read_only=True, record_reader=record_reader, scoped=scoped)
+        card = self._board_card(card, live, execution_live, read_only=True, record_reader=record_reader, scoped=scoped,
+                                prepare_final_review=self.operator and self.command == 'GET')
         card["project_path"] = project_path
         options = self._project_paths(record_reader) if project_path is None or card["board"].get("project_assignment") else []
         return {"ok": True, "generated_at": now_iso(), "card": {**card, "project_options": options}}
@@ -2604,8 +2765,14 @@ class BoardServer(ThreadingHTTPServer):
     def __init__(self, address, repo: Path, workflow: Path, session: str, actor: str,
                  runs_dir: Path | None = None, quota=None,
                  execution_config: dict | None = None, execution_dispatch=None, execution_deliver=None):
+        if address[0] not in ("127.0.0.1", "localhost", "::1"):
+            raise ValueError("Companion binds loopback only")
         super().__init__(address, Handler)
-        self.quota = quota if quota is not None else default_quota(workflow)
+        self.operator_token = secrets.token_urlsafe(32)
+        self.agent_token = secrets.token_urlsafe(32)
+        self.claude_sensor = claude_sensor.Collector()
+        self._uses_default_quota = quota is None
+        self.quota = quota if quota is not None else default_quota(workflow, sensor=self.claude_sensor)
         self.repo = repo
         self.runs_dir = runs_dir
         self.execution_runs_dir = runs_dir or Path(repo) / ".direct-runs"  # where Start's recorder runs live
@@ -2628,7 +2795,7 @@ class BoardServer(ThreadingHTTPServer):
                 task_queue.hold_stale_runtimes(self.board, self.execution_config(), now_iso())
         self.session = session
         self.actor = actor
-        self.url = f"http://{address[0]}:{address[1]}"
+        self.url = f"http://127.0.0.1:{self.server_address[1]}"
         self._mcp_lock = threading.Lock()
         self._mcp_sessions = {}
         self._mcp_adapters = {}  # session -> {version, schema} as its heartbeat reports them
@@ -2685,10 +2852,20 @@ class BoardServer(ThreadingHTTPServer):
                 self._mcp_adapters.pop(session, None)
 
     def mcp_status(self) -> dict:
+        installed = installed_cli_version(int(time.monotonic() // 60))
         with self._mcp_lock:
-            count = sum(time.monotonic() - seen < 15 for seen in self._mcp_sessions.values())
+            checked = time.monotonic()
+            current = [key for key, seen in self._mcp_sessions.items() if checked - seen < 15]
+            count = len(current)
             state = "connected" if count else "disconnected" if self._mcp_seen else "unverified"
-            return {"state": state, "clients": count}
+            adapters = sorted({self._mcp_adapters[key]["version"] for key in current if key in self._mcp_adapters})
+            now = time.time()
+            last = now - (checked - max(self._mcp_sessions.values())) if self._mcp_sessions else None
+            heartbeat = observability_freshness.reading(count if last is not None else None, "MCP heartbeat", last, 15,
+                                                       now=now, expires_at=last + 15 if last is not None else None)
+            return {"state": state, "clients": count, "build_version": __version__, "installed_version": installed,
+                    "adapter_versions": adapters, "version_mismatch": installed is not None and installed != __version__,
+                    "heartbeat": heartbeat}
 
     def mcp_adapters(self) -> dict:
         """Which intake schema the connected adapters offer, against this Companion's own. Reads only."""
@@ -2700,6 +2877,17 @@ class BoardServer(ThreadingHTTPServer):
         return {"expected": expected, "clients": len(live), "unidentified": len(live) - len(known),
                 "current": sum(adapter["schema"] == expected["schema"] for adapter in known),
                 "mismatched": [adapter for adapter in known if adapter["schema"] != expected["schema"]]}
+
+    def prepare_observability(self) -> None:
+        """Apply the bundled usage upgrade before the first Companion response."""
+        if self.runs_dir is not None and run_observability is not None:
+            run_observability.refresh_retained_claude_usage(self.runs_dir)
+        setup = claude_sensor.install(automatic=True)
+        self.claude_sensor.startup_setup = setup
+        if self._uses_default_quota and setup["state"] != "installed":
+            if self.quota is not None:
+                self.quota.close()
+            self.quota = default_quota(self.board.workflow, claude_fallback=True)
 
     def start_quota(self) -> None:
         """Start background quota collection (the default source's Codex worker)."""
@@ -2728,14 +2916,8 @@ class BoardServer(ThreadingHTTPServer):
             close()  # stops the worker and any app-server read in progress
 
 
-def default_quota(workflow: Path):
-    """Codex via its app-server, read by a background worker once started (off
-    with HARMONY_CODEX_QUOTA=0); Claude via the CLI's /usage, read every 5
-    minutes by one Companion per installation, whichever repository it serves
-    (shared owner-only state in the temp dir; off with
-    HARMONY_CLAUDE_CLI_QUOTA=0), with the status-line snapshot from
-    $HARMONY_CLAUDE_QUOTA_FILE, else <workflow>/telemetry/claude-quota.json, as
-    the fallback."""
+def default_quota(workflow: Path, *, sensor=None, claude_fallback=False):
+    """Keep rc4's Claude collector when the sensor is unavailable."""
     if quota_telemetry is None:
         return None
     env = os.environ.get(quota_telemetry.CLAUDE_QUOTA_ENV)
@@ -2743,11 +2925,12 @@ def default_quota(workflow: Path):
     codex = None if os.environ.get(quota_telemetry.CODEX_QUOTA_ENV) == "0" else quota_telemetry.CodexQuota()
     worker = quota_telemetry.QuotaWorker(codex) if codex is not None else None
     cli = None
-    if os.environ.get(quota_telemetry.CLAUDE_CLI_ENV) != "0":
+    if os.environ.get(quota_telemetry.CLAUDE_CLI_ENV, "1" if claude_fallback else "0") != "0":
         root, state_dir = quota_telemetry.install_state()
         cli = quota_telemetry.ClaudeCliQuota(state_dir, cwd=workflow.parent, root=root)
     cli_worker = quota_telemetry.QuotaWorker(cli, interval=quota_telemetry.CLAUDE_TICK) if cli is not None else None
-    return quota_telemetry.QuotaSource(claude, codex, worker=worker, claude_cli=cli, claude_worker=cli_worker)
+    return quota_telemetry.QuotaSource(claude, codex, worker=worker, claude_cli=cli, claude_worker=cli_worker,
+                                       claude_sensor=sensor)
 
 
 def build_server(repo: Path, workflow: Path, *, host: str = HOST, port: int = PORT, session: str, actor: str,
@@ -2782,6 +2965,7 @@ def main(argv: list[str] | None = None) -> int:
 
     httpd = build_server(repo, workflow, host=args.host, port=args.port, session=args.session, actor="ui",
                          runs_dir=runs_dir)
+    httpd.prepare_observability()
     httpd.start_quota()
     httpd.recover_on_startup()
     try:
@@ -2792,8 +2976,11 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  tickets: {board.tickets}", flush=True)
     print(f"  run records: {runs_dir}"
           + ("" if run_observability else " (run_observability.py not found; no card metrics)"), flush=True)
+    from harmony.codex_bridge import advertise, operator_page
     try:
-        httpd.serve_forever()
+        with advertise(httpd, {"root": repo, "workflow_dir": workflow, "config": None}) as record:
+            print(f"Open this local file in your browser: {operator_page(record)}", flush=True)
+            httpd.serve_forever()
     except KeyboardInterrupt:
         print("\nstopped")
     finally:

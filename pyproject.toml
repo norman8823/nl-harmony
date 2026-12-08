@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "harmony-nlh"
-version = "0.1.1rc4"
+version = "0.1.1rc5"
 description = "Harmony by NL Intelligence: durable task state, review gates, observability and a local board for direct coding-agent work"
 readme = "README.md"
 license = { text = "MIT" }
@@ -28,4 +28,7 @@ harmony = [
   "task-board/*.js",
   "task-board/static/*",
   "skills/harmony-setup/*",
+  "claude-marketplace/.claude-plugin/*.json",
+  "claude-marketplace/sensor/.claude-plugin/*.json",
+  "claude-marketplace/sensor/hooks/*",
 ]

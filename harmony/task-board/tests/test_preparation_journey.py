@@ -540,7 +540,10 @@ class LiveCompanion(RenderedChecks):
         origin = os.environ["HARMONY_LIVE_COMPANION"].rstrip("/")
         task_id = int(os.environ.get("HARMONY_LIVE_TASK", "85"))
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(f"{origin}/api/mcp-status/adapters", timeout=5) as response:  # a 404 is an older Companion
+        request = urllib.request.Request(f"{origin}/api/mcp-status/adapters")
+        if access := ui.operator_access(origin):
+            request.add_unredirected_header("Authorization", "Bearer " + access)
+        with opener.open(request, timeout=5) as response:  # a 404 is an older Companion
             self.assertEqual(json.load(response)["expected"], local_mcp.adapter_identity())
         for label in WIDTHS:
             with self.subTest(label):

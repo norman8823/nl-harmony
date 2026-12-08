@@ -72,10 +72,10 @@ class LocalCommitReview(LifecycleFixture):
             self.assertNotIn(grant,self.ticket(5)['authorization'])
         self.assertEqual(self.git('rev-parse','HEAD'),before)
         self.assertIsNone(self.ticket(5).get('execution'))
-        with mock.patch.object(local_mcp,'active_companions',return_value=[dict(instance='fixture',
-                port=self.port,project=str(self.repo))]):
-            linked=local_mcp.call_tool('start_task',dict(task_id=5,board_instance='fixture'))
-            listing=local_mcp.call_tool('list_tasks',dict(board_instance='fixture'))
+        record = self.register_companion()
+        with mock.patch.object(local_mcp,'active_companions',return_value=[record]):
+            linked=local_mcp.call_tool('start_task',dict(task_id=5,board_instance=record['instance']))
+            listing=local_mcp.call_tool('list_tasks',dict(board_instance=record['instance']))
             visible=next(t for t in listing['tasks'] if t['task_id']==5)
             approved=next(a for a in visible['approvals'] if a['id']==self.request_row['id'])
             self.assertEqual(approved['binding_token'],self.request_row['binding_token'])

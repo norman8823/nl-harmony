@@ -612,7 +612,10 @@ class Interruptions(Simulated):
         self.assertEqual(self.chain()["dispatched"], [])
         self.assertEqual(self.launched(5), ["5-w1"])
 
-    def test_a_start_outside_the_queue_is_never_auto_resumed(self):
+    def test_a_start_outside_the_queue_without_retries_does_not_hold_the_next_task(self):
+        self.configure({"execution": {"version": 1, "correction_ceiling": self.ceiling,
+                                      "unattended": {**self.limits, "recovery_retries": 0},
+                                      "validation": BROWSER_PROFILE}})
         self.write(todo_ticket(5))
         self.start(5)
         self.write(todo_ticket(6))
@@ -623,6 +626,20 @@ class Interruptions(Simulated):
         self.assertEqual(self.launched(5), ["5-w1"])
         self.assertNotIn("interruption", self.ledger(5)["active"])
         self.assertEqual(self.lanes(5), "Blocked")
+
+    def test_a_settled_outside_worker_resumes_before_the_next_task(self):
+        self.write(todo_ticket(5))
+        self.start(5)
+        self.queued(6)
+        self.lose_worker(5, 1)
+        self.assertEqual(self.chain(exited=(5, "5-w1"))["dispatched"], [(5, "5-w1")])
+        self.assertEqual(self.launched(5), ["5-w1", "5-w1"])
+        self.assertEqual(self.launched(6), [])
+        self.assertEqual(self.ledger(5)["active"]["recovery"]["recovery_retries"], 1)
+        self.assertEqual(self.run_to_end(5), "awaiting_gate")
+        phases = [attempt["role"] for attempt in self.ledger(5)["active"]["attempts"]]
+        self.assertEqual(phases.count("writer"), 1)
+        self.assertEqual(self.chain(exited=(5, "5-w1"))["dispatched"], [(6, "6-w1")])
 
     def test_an_interrupted_validator_keeps_its_evidence_and_settles(self):
         self.queued(5)

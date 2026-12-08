@@ -210,9 +210,7 @@ open(sys.argv[2],'w').write(json.dumps(result))
 
     def test_direct_mcp_updates_and_checkpoints_work_while_stopped_without_fake_runs(self):
         self.stop()
-        record={'instance':self.httpd.harmony_connection['instance'],'port':self.port,'project':str(self.repo)} if hasattr(self.httpd,'harmony_connection') else None
-        # Native adapter uses this real isolated Companion; discovery itself is not under test.
-        connection=self.call('GET','/api/harmony-connection')[1]
+        connection=self.register_companion()
         with mock.patch.object(local_mcp,'active_companions',return_value=[connection]):
             card=local_mcp.call_tool('start_task',{'board_instance':connection['instance'],'title':'Direct116 fixture'})
             updated=local_mcp.call_tool('update_task',{'board_instance':connection['instance'],'task_id':card['task_id'],'expected_revision':card['revision'],'stage':'In Progress','next_action':'Direct session remains available'})

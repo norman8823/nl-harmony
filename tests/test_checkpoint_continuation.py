@@ -203,7 +203,8 @@ class CreationAndStartTests(Base):
         self.addCleanup(lambda: (server.shutdown(), thread.join(5), server.server_close()))
         request = urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}/api/tasks",
                                          data=json.dumps({"title": "Allocator work"}).encode(), method="POST",
-                                         headers={"Content-Type": "application/json"})
+                                         headers={"Content-Type": "application/json",
+                                                  "Authorization": "Bearer " + server.operator_token})
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with mock.patch.object(server_module, "allocate_task", allocate), opener.open(request, timeout=10) as reply:
             body = json.load(reply)

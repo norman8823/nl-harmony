@@ -14,16 +14,26 @@ from unittest import mock
 
 from test_task_kickoff import KickoffFixture, todo_ticket
 
-from harmony import local_mcp, task_chat, task_queue
+from harmony import codex_bridge, local_mcp, task_chat, task_queue
 from harmony import task_execution as te
 
 import store  # noqa: E402
 
 
 class ChatFixture(KickoffFixture):
+    def setUp(self):
+        super().setUp()
+        self.registration = self.register_companion()
+
     def tool(self, name: str, **arguments) -> dict:
-        record = {"instance": "fixture", "project": str(self.repo), "port": self.port}
-        with mock.patch.object(local_mcp, "active_companions", return_value=[record]):
+        def request(record, path, **options):
+            result = codex_bridge.companion_request(record, path, **options)
+            if name in ("decide_task_execution", "record_budget_extension", "set_task_completion_policy"):
+                result.add_unredirected_header("Authorization", "Bearer " + self.httpd.operator_token)
+            return result
+
+        with mock.patch.object(local_mcp, "active_companions", return_value=[self.registration]), \
+                mock.patch.object(local_mcp, "companion_request", side_effect=request):
             return local_mcp.call_tool(name, arguments)
 
     def offer(self, task_id: int = 5, **extra) -> dict:
@@ -404,13 +414,31 @@ class Advertised(ChatFixture):
 
     def test_a_tool_call_over_stdio_dispatch_reaches_the_companion(self):
         self.write(todo_ticket(granted=False))
-        record = {"instance": "fixture", "project": str(self.repo), "port": self.port}
-        with mock.patch.object(local_mcp, "active_companions", return_value=[record]):
+        with mock.patch.object(local_mcp, "active_companions", return_value=[self.registration]):
             reply = local_mcp.dispatch({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
                 "name": "offer_task_execution", "arguments": {"task_id": 5}}})
         self.assertFalse(reply["result"]["isError"], reply)
         self.assertEqual(json.loads(reply["result"]["content"][0]["text"])["state"], "awaiting_approval")
         self.assertEqual(self.launches, [])
+
+    def test_adapter_cannot_decide_pending_offer_but_can_continue_a_valid_grant(self):
+        self.write(todo_ticket(granted=False))
+        offer = self.offer()
+        terms = {k: v for k, v in offer["terms"].items() if k != "gate_id" and v is not None}
+        before = self.execute_requests()
+        reply = local_mcp.call_tool("decide_task_execution", {
+            "task_id": 5, "request_id": offer["request_id"], "decision": "approve",
+            "expected_revision": offer["revision"], **terms,
+        })
+        self.assertEqual(reply["state"], "approval_required")
+        self.assertEqual(self.execute_requests(), before)
+        self.assertEqual(self.launches, [])
+        self.assertEqual(self.decide(offer)["state"], "started")
+        reply = local_mcp.call_tool("decide_task_execution", {
+            "task_id": 5, "request_id": offer["request_id"], "decision": "approve",
+            "expected_revision": offer["revision"], **terms,
+        })
+        self.assertEqual(len(self.launches), 1, reply)
 
 
 if __name__ == "__main__":

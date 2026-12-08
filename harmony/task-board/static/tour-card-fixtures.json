@@ -231,7 +231,17 @@
           },
           "role": "writer",
           "role_label": "Implementer",
-          "elapsed_ms": 18000
+          "elapsed_ms": 18000,
+          "activity": {
+            "value": {
+              "last_event_at": "2026-10-01T12:00:17Z"
+            },
+            "source": "recorder stream",
+            "measured_at": 1790856017.0,
+            "max_age": 30,
+            "state": "fresh",
+            "error": null
+          }
         }
       ],
       "evidence": {},
@@ -297,7 +307,7 @@
           "line": "▶ Implementer 18s",
           "total_tokens": null,
           "duration_ms": null,
-          "basis": "tokens = processed input + output; sum of each run's per-invocation `tokens` (result.usage); session-cumulative modelUsage/total_cost_usd is never added; completed runs only — running runs show elapsed wall time, not tokens",
+          "basis": "tokens = processed input + output; sum of each run's recorded invocation tokens; session-cumulative modelUsage/total_cost_usd is never added; completed runs only — running runs show elapsed wall time, not tokens",
           "running": 1
         }
       }
@@ -873,7 +883,7 @@
           "line": "1m 30s",
           "total_tokens": null,
           "duration_ms": 90000,
-          "basis": "tokens = processed input + output; sum of each run's per-invocation `tokens` (result.usage); session-cumulative modelUsage/total_cost_usd is never added; completed runs only — running runs show elapsed wall time, not tokens",
+          "basis": "tokens = processed input + output; sum of each run's recorded invocation tokens; session-cumulative modelUsage/total_cost_usd is never added; completed runs only — running runs show elapsed wall time, not tokens",
           "running": 0
         }
       }
@@ -1824,7 +1834,7 @@
           "line": "3m 00s",
           "total_tokens": null,
           "duration_ms": 180000,
-          "basis": "tokens = processed input + output; sum of each run's per-invocation `tokens` (result.usage); session-cumulative modelUsage/total_cost_usd is never added"
+          "basis": "tokens = processed input + output; sum of each run's recorded invocation tokens; session-cumulative modelUsage/total_cost_usd is never added"
         }
       }
     }
@@ -2058,7 +2068,17 @@
           },
           "role": "writer",
           "role_label": "Implementer",
-          "elapsed_ms": 18000
+          "elapsed_ms": 18000,
+          "activity": {
+            "value": {
+              "last_event_at": "2026-10-01T12:00:17Z"
+            },
+            "source": "recorder stream",
+            "measured_at": 1790856017.0,
+            "max_age": 30,
+            "state": "fresh",
+            "error": null
+          }
         }
       ],
       "evidence": {},
@@ -2124,7 +2144,7 @@
           "line": "▶ Implementer 18s",
           "total_tokens": null,
           "duration_ms": null,
-          "basis": "tokens = processed input + output; sum of each run's per-invocation `tokens` (result.usage); session-cumulative modelUsage/total_cost_usd is never added; completed runs only — running runs show elapsed wall time, not tokens",
+          "basis": "tokens = processed input + output; sum of each run's recorded invocation tokens; session-cumulative modelUsage/total_cost_usd is never added; completed runs only — running runs show elapsed wall time, not tokens",
           "running": 1
         }
       }
@@ -2700,7 +2720,7 @@
           "line": "1m 30s",
           "total_tokens": null,
           "duration_ms": 90000,
-          "basis": "tokens = processed input + output; sum of each run's per-invocation `tokens` (result.usage); session-cumulative modelUsage/total_cost_usd is never added; completed runs only — running runs show elapsed wall time, not tokens",
+          "basis": "tokens = processed input + output; sum of each run's recorded invocation tokens; session-cumulative modelUsage/total_cost_usd is never added; completed runs only — running runs show elapsed wall time, not tokens",
           "running": 0
         }
       }
@@ -3340,7 +3360,7 @@
           "line": "1m 30s",
           "total_tokens": null,
           "duration_ms": 90000,
-          "basis": "tokens = processed input + output; sum of each run's per-invocation `tokens` (result.usage); session-cumulative modelUsage/total_cost_usd is never added; completed runs only — running runs show elapsed wall time, not tokens",
+          "basis": "tokens = processed input + output; sum of each run's recorded invocation tokens; session-cumulative modelUsage/total_cost_usd is never added; completed runs only — running runs show elapsed wall time, not tokens",
           "running": 0
         }
       }
@@ -4291,7 +4311,7 @@
           "line": "3m 00s",
           "total_tokens": null,
           "duration_ms": 180000,
-          "basis": "tokens = processed input + output; sum of each run's per-invocation `tokens` (result.usage); session-cumulative modelUsage/total_cost_usd is never added"
+          "basis": "tokens = processed input + output; sum of each run's recorded invocation tokens; session-cumulative modelUsage/total_cost_usd is never added"
         }
       }
     },
@@ -4581,7 +4601,7 @@
           "line": "1.3k tok · 45s",
           "total_tokens": 1300,
           "duration_ms": 45000,
-          "basis": "tokens = processed input + output; sum of each run's per-invocation `tokens` (result.usage); session-cumulative modelUsage/total_cost_usd is never added"
+          "basis": "tokens = processed input + output; sum of each run's recorded invocation tokens; session-cumulative modelUsage/total_cost_usd is never added"
         }
       }
     },
@@ -4874,7 +4894,7 @@
           "line": "1.3k tok · 45s",
           "total_tokens": 1300,
           "duration_ms": 45000,
-          "basis": "tokens = processed input + output; sum of each run's per-invocation `tokens` (result.usage); session-cumulative modelUsage/total_cost_usd is never added"
+          "basis": "tokens = processed input + output; sum of each run's recorded invocation tokens; session-cumulative modelUsage/total_cost_usd is never added"
         }
       }
     }

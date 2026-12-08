@@ -16,7 +16,7 @@ import re
 import stat
 import tempfile
 
-from harmony import task_follow, execution_report
+from harmony import task_follow, execution_report, observability_freshness as freshness
 
 MAX_LINES = 300
 SAFE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,180}\Z')
@@ -40,31 +40,36 @@ def readable_source(path, root, kind):
     except OSError: return None
 
 
-def metadata(path, root):
+def metadata(path, root, health=None):
     try:
         path, root = Path(path), Path(root).resolve()
-        if path.is_symlink() or not path.resolve().is_relative_to(root): return {}
+        if path.is_symlink() or not path.resolve().is_relative_to(root): raise ValueError()
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, 'rb') as handle:
-            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode): return {}
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode): raise ValueError()
             data = handle.read(1024 * 1024 + 1)
-        if len(data) > 1024 * 1024: return {}
+        if len(data) > 1024 * 1024: raise ValueError()
         result = json.loads(data)
-        return result if isinstance(result, dict) else {}
+        if not isinstance(result, dict): raise ValueError()
+        return result
+    except FileNotFoundError:
+        return {}
     except (OSError, ValueError, RecursionError):
+        freshness.note_failure(health, "logs")
         return {}
 
 
-def payload(workflow, runs_dir, task_id, cursor=None):
+def payload(workflow, runs_dir, task_id, cursor=None, *, activities=None):
     task_id = str(int(task_id))
     workflow = Path(workflow)
-    ledger = metadata(workflow/'executions'/f'{task_id}.json', workflow)
+    health = {}
+    ledger = metadata(workflow/'executions'/f'{task_id}.json', workflow, health)
     active = ledger.get('active')
     history = ledger.get('history') if isinstance(ledger.get('history'), list) else []
     row = active if isinstance(active, dict) else next((r for r in reversed(history) if isinstance(r, dict)), {})
     wid = row.get('workflow_id')
     empty = {'task_id': task_id, 'workflow_id': None, 'running': False, 'status': 'Unavailable',
-             'elapsed_seconds': None, 'lines': [], 'truncated': False}
+             'elapsed_seconds': None, 'lines': [], 'truncated': False, 'read_health': health}
     if not isinstance(wid, str) or not SAFE.fullmatch(wid): return empty
     state = row.get('state') or row.get('outcome')
     if not isinstance(state,str): state = 'Unknown'
@@ -83,7 +88,7 @@ def payload(workflow, runs_dir, task_id, cursor=None):
         at = attempt.get('invoked_at') or attempt.get('at')
         label = 'Claude' if provider == 'claude' else 'Codex'
         if runs_dir:
-            record = metadata(Path(runs_dir)/(rid+'.json'), runs_dir)
+            record = metadata(Path(runs_dir)/(rid+'.json'), runs_dir, health)
             if str(record.get('task_id')) == task_id and record.get('run_id') == rid:
                 sources.append((at, Path(runs_dir)/(rid+'.stream.jsonl'), Path(runs_dir), label, 'stream'))
         sources.append((at, workflow/'executions'/task_id/(rid+'.commands.log'), workflow, label, 'commands'))
@@ -98,24 +103,28 @@ def payload(workflow, runs_dir, task_id, cursor=None):
                 if not entry.is_file(follow_symlinks=False): continue
                 at = dt.datetime.fromtimestamp(entry.stat(follow_symlinks=False).st_mtime, dt.timezone.utc).isoformat()
                 sources.append((at,Path(entry.path),workflow,'Coordinator','suite'))
-        except OSError: pass
+        except OSError: freshness.note_failure(health, "logs")
     sources.append((row.get('updated_at'),workflow/'executions'/f'{task_id}.{wid}.log',workflow,'Coordinator','worker'))
     sources.sort(key=lambda s: (execution_report._time_key(s[0]), 0 if s[4]=='stream' else 1, str(s[1])))
     # Cursors freeze source order and byte lengths, so appends cannot move a reader's anchor.
     by_key = {hashlib.sha256(str(s[1]).encode()).hexdigest()[:20]: s for s in sources}
     snapshot = []
-    unavailable = False
     for key, source in by_key.items():
         try:
             resolved = readable_source(source[1], source[2], source[4])
             if resolved is None:
-                unavailable = unavailable or source[1].is_symlink()
+                freshness.note_failure(health, "logs")
                 continue
             info = resolved.stat()
-            if not stat.S_ISREG(info.st_mode): continue
+            if not stat.S_ISREG(info.st_mode):
+                freshness.note_failure(health, "logs")
+                continue
             snapshot.append([key, info.st_size, info.st_dev, info.st_ino])
+        except FileNotFoundError:
+            if source[4] == 'stream':
+                freshness.note_failure(health, "logs")
         except OSError:
-            unavailable = unavailable or source[1].is_symlink()
+            freshness.note_failure(health, "logs")
     position = None
     direction = 'before'
     complete = not running
@@ -148,8 +157,8 @@ def payload(workflow, runs_dir, task_id, cursor=None):
         path = readable_source(path,root,kind)
         if path is None: continue
         renderer = task_follow.Source(path,label,kind,int(task_id),task_follow.Tail(path))
-        for number,line in retained_lines(path,size,device,inode,complete):
-            for index,text in enumerate(public_lines(renderer,line)):
+        for number,line in retained_lines(path,size,device,inode,complete,health=health):
+            for index,text in enumerate(public_lines(renderer,line,health=health)):
                 # Bound individual DOM rows too, without discarding long captured text.
                 for part in range(0,max(1,len(text)),2000):
                     item={'source':label,'capture':kind,'text':text[part:part+2000],
@@ -168,35 +177,50 @@ def payload(workflow, runs_dir, task_id, cursor=None):
     start=execution_report._time(row.get('started_at') or row.get('claimed_at'))
     end=execution_report._time(row.get('ended_at') or row.get('updated_at'))
     elapsed=max(0,int((end-start).total_seconds())) if start and end and not running else None
+    activity = None
+    if running and activities is not None:
+        own = [run['activity'] for run in activities if str(run['run_id']).startswith(wid+'-')]
+        activity = max(own, key=lambda item: (item['state'] == 'fresh', item['measured_at'] or item.get('quiet_since') or 0),
+                       default=freshness.reading(None, 'recorder stream', None, freshness.LIVE_MAX_AGE, now=0))
+        activity = freshness.activity_summary(activity)
     return {**empty,'workflow_id':wid,'running':running,'status':labels.get(state,state or 'Unknown'),
             'elapsed_seconds':elapsed,'lines':lines,'truncated':bool(older),'older':older,'newer':newer,
-            'notice': 'Some captured command output is no longer available.' if unavailable else None}
+            'activity': activity,
+            'notice': 'Some captured command output is no longer available.' if health else None}
 
 
-def retained_lines(path, size, device, inode, complete):
+def retained_lines(path, size, device, inode, complete, *, health=None):
     """Stream complete retained records; never follow a link or accept a caller-supplied path."""
     try:
         fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
         with os.fdopen(fd,'rb') as handle:
             info=os.fstat(handle.fileno())
-            if not stat.S_ISREG(info.st_mode) or (info.st_dev,info.st_ino)!=(device,inode) or info.st_size<size: return
+            if not stat.S_ISREG(info.st_mode) or (info.st_dev,info.st_ino)!=(device,inode) or info.st_size<size:
+                freshness.note_failure(health, "logs")
+                return
             end=size
             while handle.tell()<end:
                 offset=handle.tell()
                 raw=handle.readline(end-offset)
+                if not raw:
+                    freshness.note_failure(health, "logs")
+                    break
                 if not raw.endswith(b'\n') and not complete: break
                 yield offset,raw.removesuffix(b'\n').decode('utf-8','replace')
-    except OSError: return
+    except OSError:
+        freshness.note_failure(health, "logs")
 
 
-def public_lines(renderer, raw):
+def public_lines(renderer, raw, *, health=None):
     """Full public message/tool output, retaining the existing private-channel filter."""
     if renderer.kind!='stream':
         if renderer.kind=='worker' and raw.lstrip().startswith('{'): return []
         return [raw]
     try:
         event=json.loads(raw)
-        if not isinstance(event,dict): return []
+        if not isinstance(event,dict):
+            freshness.note_failure(health, "logs")
+            return []
         if any(isinstance(p,dict) and p.get('channel') in ('analysis','reasoning')
                for p in (event,event.get('message'),event.get('item'))): return []
         fallback=renderer.render(raw)  # also updates command lifecycle state
@@ -220,4 +244,6 @@ def public_lines(renderer, raw):
             return result
         if event.get('type') in ('error','turn.failed'): return [str(event.get('message') or event.get('error') or 'Error')]
         return fallback
-    except (ValueError, TypeError, AttributeError, RecursionError): return []
+    except (ValueError, TypeError, AttributeError, RecursionError):
+        freshness.note_failure(health, "logs")
+        return []

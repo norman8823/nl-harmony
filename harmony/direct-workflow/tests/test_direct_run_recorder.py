@@ -133,6 +133,36 @@ def build(events, **kw):
 
 
 class TestParsing(unittest.TestCase):
+    def test_claude_stream_reconciles_main_and_counts_subagents_once(self):
+        usage = dict(zip(rec.USAGE_FIELDS.values(), (10, 20, 30, 40)))
+        child = dict(zip(rec.USAGE_FIELDS.values(), (1, 2, 3, 4)))
+        events = [{"type": "assistant", "message": {"id": "main", "usage": usage}},
+                  {"type": "assistant", "parent_tool_use_id": "agent", "message": {"id": "sub", "usage": child}},
+                  {"type": "assistant", "parent_tool_use_id": "agent", "message": {"id": "sub", "usage": child}},
+                  {"type": "result", "usage": usage}]
+        tokens = build(events)["tokens"]
+        self.assertEqual([tokens[name] for name in rec.USAGE_FIELDS], [11, 22, 33, 44])
+        self.assertEqual(tokens["breakdown"]["reconciliation"]["state"], "match")
+        self.assertEqual(tokens["breakdown"]["main"]["output"], 40)
+        self.assertEqual(tokens["breakdown"]["subagents"]["output"], 4)
+        events[-1]["usage"] = {**usage, "output_tokens": 44}
+        tokens = build(events)["tokens"]
+        self.assertEqual(tokens["output"], 44)
+        self.assertEqual(tokens["breakdown"]["reconciliation"]["different"], ["output"])
+
+    def test_progress_without_child_usage_leaves_run_totals_unknown(self):
+        events = [{"type": "tool_progress", "parent_tool_use_id": "agent"}, RESULT]
+        tokens = build(events)["tokens"]
+        self.assertEqual(tokens["breakdown"]["subagent_coverage"], "partial")
+        self.assertIsNone(tokens["breakdown"]["subagents"]["output"])
+        self.assertIsNone(tokens["output"])
+        self.assertEqual(tokens["breakdown"]["reconciliation"]["result_usage"]["output"], 3000)
+        telemetry = rec.Telemetry("claude")
+        for event in events:
+            telemetry.feed(event)
+        self.assertIsNone(telemetry.cumulative()["output"])
+        self.assertIn("subagent usage", telemetry.cumulative()["basis"])
+
     def test_stream_json_tokens_come_from_invocation_usage(self):
         record = build(list(rec.iter_events(STREAM)))
         tokens = record["tokens"]

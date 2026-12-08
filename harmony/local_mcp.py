@@ -16,7 +16,7 @@ import urllib.request
 import uuid
 
 from . import __version__
-from .codex_bridge import active_companions
+from .codex_bridge import active_companions, companion_request
 
 
 class CompanionRefused(ValueError):
@@ -67,9 +67,8 @@ class ConnectionHeartbeat:
     def _send(self, board, connected):
         data = json.dumps({"instance": board["instance"], "session": self.session,
                            "connected": connected, "adapter": adapter_identity()}).encode()
-        request = urllib.request.Request(f"http://127.0.0.1:{board['port']}/api/mcp-status",
-                                         data=data, headers={"Content-Type": "application/json"})
         try:
+            request = companion_request(board, "/api/mcp-status", data=data)
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             with opener.open(request, timeout=1) as response:
                 response.read(1024)
@@ -163,7 +162,9 @@ def tool_definitions():
                                                       "additionalProperties": False, "properties": {
                                                           "argv": {"type": "array", "minItems": 1, "items": {"type": "string"}},
                                                           "cwd": {"type": "string"}}}}}}},
-        {"name": "record_budget_extension", "description": "Record an explicit user's already-authorized increment on an unfinished execution. Use only when the user actually authorized this exact increment; never infer consent from a proposal, evidence file or request for status. Preserve original approval and usage. authorization_ref is the stable identity of that same user decision across retries/interfaces; note quotes their instruction. Records consent only: Continue performs guarded activation and dispatch.",
+        {"name": "record_budget_extension", "description": "Legacy adapter operation for older Companion versions. "
+         "On an authenticated Companion, the operator records additional provider time in Companion or "
+         "with nlh task extend-budget. The original approval and usage are preserved.",
          "inputSchema": {"type": "object", "additionalProperties": False,
                          "required": ["task_id", "expected_revision", "execution_sha", "authorization_ref", "additional_budget", "note"],
                          "properties": {"board_instance": board, "task_id": task, "expected_revision": revision,
@@ -184,13 +185,11 @@ def tool_definitions():
                                         "request_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{7,79}$",
                                                        "description": "Reuse the request_id of an earlier offer of "
                                                                       "this task in this conversation; omit otherwise"}}}},
-        {"name": "decide_task_execution", "description": "Record the user's explicit chat decision on the offer "
-         "returned by offer_task_execution. Call approve only after the user explicitly approved exactly that "
-         "offer in their own words; never infer approval. Approve starts the same guarded workflow as the board's "
-         "Approve (the card moves to In Progress), or queues it when the checkout is busy and reports the hold. "
-         "defer or request_changes (with a note) starts nothing. A retry of the same decision never starts work "
-         "twice; when the terms changed, nothing starts and a fresh offer is returned for a new decision. Final "
-         "acceptance, commit, merge and deployment remain separate gates.",
+        {"name": "decide_task_execution", "description": "Continue an execution offer under a grant already "
+         "recorded by the operator. If the offer needs a decision, show its terms and link the user to Companion "
+         "to approve, defer or request changes there. This adapter cannot record a fresh approval. Continuing "
+         "starts the same guarded workflow or queues it when the checkout is busy. Retries never start work twice; "
+         "changed terms may need a fresh offer. Final acceptance, commit, merge and deployment remain separate gates.",
          "inputSchema": {"type": "object", "additionalProperties": False,
                          "required": ["task_id", "request_id", "decision", "execution_sha"],
                          "properties": {"board_instance": board, "task_id": task,
@@ -250,7 +249,9 @@ def tool_definitions():
                                         "stage": {"type": "string", "enum": ["Next", "In Progress", "Blocked"]},
                                         "next_action": {"type": "string", "maxLength": 2000},
                                         "notes": {"type": "string", "maxLength": 4000}}}},
-        {"name": "set_task_completion_policy", "description": "Record an explicit user-requested final acceptance choice or removal, separately from the original offer/history. Never infer it from Harmony boilerplate. Reconciles existing evidence without launching, granting execution or rerunning providers.",
+        {"name": "set_task_completion_policy", "description": "Legacy adapter operation for older Companion versions. "
+         "On an authenticated Companion, the operator uses nlh task completion-policy for an explicit final "
+         "acceptance choice. The policy change does not authorize a provider launch.",
          "inputSchema": {"type": "object", "additionalProperties": False,
                          "required": ["task_id", "expected_revision", "human_acceptance_required", "note"],
                          "properties": {"board_instance": board, "task_id": task, "expected_revision": revision,
@@ -307,7 +308,7 @@ def _companion_adapters(board):
     """A Companion's connected-adapter report, or None when it is unreachable or predates the report."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with opener.open(f"http://127.0.0.1:{board['port']}/api/mcp-status/adapters", timeout=1) as response:
+        with opener.open(companion_request(board, "/api/mcp-status/adapters"), timeout=1) as response:
             report = json.load(response)
     except (OSError, ValueError):
         return None
@@ -330,10 +331,13 @@ def project_adapters(project_root):
 def companion_parity():
     """For `nlh doctor`: does this installed code offer the schema each running Companion expects? Reads only."""
     mine, compared = adapter_identity(), []
-    for board in active_companions():
+    for board in active_companions(all_instances=True):
         expected = (_companion_adapters(board) or {}).get("expected")
-        compared.append({"project": board["project"], "companion": expected,
-                         "matches": None if expected is None else expected.get("schema") == mine["schema"]})
+        version = expected.get("version") if isinstance(expected, dict) else None
+        compared.append({"project": board["project"], "port": board["port"], "companion": expected,
+                         "matches": None if expected is None else expected.get("schema") == mine["schema"],
+                         "build_version": version,
+                         "version_matches": None if version is None else version == mine["version"]})
     return {"installed": mine, "companions": compared}
 
 
@@ -435,7 +439,7 @@ def call_tool(name: str, arguments: dict, *, connection=None):
             data["known_context_version"] = known
         data["source"] = "codex"
         path, body, method = "/api/tasks/start", json.dumps(data).encode(), "POST"
-    request = urllib.request.Request(base + path, data=body, method=method, headers={"Content-Type": "application/json"})
+    request = companion_request(board, path, data=body, method=method)
     timeout = (BOARD_REQUEST_TIMEOUT if name == "list_tasks" else
                GUARDED_REQUEST_TIMEOUT if name in GUARDED_OPERATIONS else REQUEST_TIMEOUT)
     try:

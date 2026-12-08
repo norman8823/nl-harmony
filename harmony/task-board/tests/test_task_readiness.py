@@ -206,8 +206,12 @@ class LabelledIntake(KickoffFixture):
 class AdapterParity(KickoffFixture):
     """The connected adapter's schema is diagnosed, not assumed; the adapter's tools reach the same services."""
 
+    def setUp(self):
+        super().setUp()
+        self.registration = self.register_companion()
+
     def board_record(self) -> dict:
-        return {"instance": "fixture", "project": str(self.repo), "port": self.port}
+        return self.registration
 
     def tool(self, name: str, **arguments):
         with mock.patch.object(local_mcp, "active_companions", return_value=[self.board_record()]):
@@ -218,8 +222,7 @@ class AdapterParity(KickoffFixture):
         return next(c for c in report["checks"] if c["id"] == "adapter")
 
     def heartbeat(self, **fields):
-        self.httpd.harmony_connection = {"instance": "fixture"}
-        return self.call("POST", "/api/mcp-status", {"instance": "fixture", "session": "a" * 32, "connected": True,
+        return self.call("POST", "/api/mcp-status", {"instance": self.registration["instance"], "session": "a" * 32, "connected": True,
                                                      **fields})
 
     def test_the_identity_reflects_the_schema_and_the_status_payload_is_unchanged(self):
@@ -228,7 +231,8 @@ class AdapterParity(KickoffFixture):
         with mock.patch.object(local_mcp, "tool_definitions", return_value=[{"name": "start_task", "inputSchema": {}}]):
             self.assertNotEqual(local_mcp.adapter_identity()["schema"], identity["schema"])
         self.assertEqual(self.heartbeat(adapter=identity)[0], 200)
-        self.assertEqual(self.call("GET", "/api/mcp-status")[1], {"state": "connected", "clients": 1})
+        status = self.call("GET", "/api/mcp-status")[1]
+        self.assertEqual((status["state"], status["clients"]), ("connected", 1))
         report = self.call("GET", "/api/mcp-status/adapters")[1]
         self.assertEqual((report["expected"], report["current"], report["unidentified"], report["mismatched"]),
                          (identity, 1, 0, []))
@@ -293,6 +297,22 @@ class AdapterParity(KickoffFixture):
             self.assertEqual(local_mcp.project_adapters(self.repo), {"reachable": False})
         check = task_readiness.adapter_check({"reachable": False})
         self.assertEqual((check["state"], check["id"]), ("unknown", "adapter"))
+
+    def test_doctor_warns_for_version_mismatch_even_with_matching_schema(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from harmony.cli import _print_adapter_parity
+        board = self.board_record()
+        expected = {**local_mcp.adapter_identity(), "version": "0.1.0rc1"}
+        with mock.patch.object(local_mcp, "active_companions", return_value=[board]), \
+                mock.patch.object(local_mcp, "_companion_adapters", return_value={"expected": expected}):
+            parity = local_mcp.companion_parity()
+        self.assertTrue(parity["companions"][0]["matches"])
+        self.assertFalse(parity["companions"][0]["version_matches"])
+        out = StringIO()
+        with redirect_stdout(out):
+            _print_adapter_parity(parity)
+        self.assertIn("running build 0.1.0rc1 differs from installed nlh", out.getvalue())
 
     def test_a_running_companion_older_than_the_report_is_diagnosed_as_needing_a_restart(self):
         board = self.board_record()

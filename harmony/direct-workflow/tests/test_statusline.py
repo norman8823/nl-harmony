@@ -141,6 +141,18 @@ class Transcript(unittest.TestCase):
         self.write([{"type": "user"}])
         self.assertIsNone(sl.session_tokens(str(self.path), self.cache))
 
+    def test_transcript_health_counts_bad_lines_once_across_reads(self):
+        health = {}
+        self.assertIsNone(sl.session_usage(str(self.path), self.cache, health=health))
+        self.assertEqual(health, {})
+        self.write([entry("m1", 2, 100, 1000, 50)])
+        with self.path.open("a") as handle:
+            handle.write("bad line\n")
+        for _ in range(2):
+            health = {}
+            self.assertEqual(sl.session_usage(str(self.path), self.cache, health=health), [2, 100, 1000, 50])
+            self.assertEqual(health, {"unreadable": 1})
+
 
 class Charge(unittest.TestCase):
     def test_only_explicit_same_session_with_source(self):

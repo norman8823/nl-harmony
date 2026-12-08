@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -62,7 +63,9 @@ def live(run_id, provider, role, started, *, state="running", model=None, tele=N
     return {"run_id": run_id, "task_id": run_id.split("-")[0], "role": role, "role_label": labels[role],
             "provider": provider, "model_requested": model, "models_seen": (tele or {}).get("models_seen", []),
             "started_at": started, "state": state, "state_basis": "fixture", "elapsed_ms": elapsed,
-            "active": {"confirmed": active, "basis": "fixture"}, "telemetry": tele or telemetry()}
+            "active": {"confirmed": active, "basis": "fixture"}, "telemetry": tele or telemetry(),
+            "activity": {"state": "fresh" if active and state == "running" else "absent",
+                         "value": tele or telemetry()}}
 
 
 def group(provider, model, role, tokens, *, name=None, source="reported", share=None, total=None) -> dict:
@@ -224,7 +227,7 @@ class CompanionPage(BoardFixture):
     def test_project_row_shows_scoped_run_and_recent_completion(self):
         running = dict(card(2, "In Progress"), project_path="/repos/Alpha",
                        execution={"active": True, "state": "running", "label": "Running", "workflow_id": "w-2",
-                                  "recorder_activity": [{"run_id": "w-2-review", "role": "reviewer", "state": "running"}]})
+                                  "recorder_activity": [{"run_id": "w-2-review", "role": "reviewer", "state": "running", "telemetry_state": {"state": "fresh"}}]})
         completed = dict(card(3, "Done", "DONE"), project_path="/repos/Beta",
                          closure={"kind": "codex", "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
         idle = dict(card(4, "Next"), project_path="/repos/Gamma")
@@ -759,7 +762,7 @@ class CompanionPage(BoardFixture):
                     groups=[group("claude", "claude-opus-5-5", "writer", (18, 10079, 38085, 77), total=48259)])
         now = time.time()
         responses = payloads([task], [card(7, "Done", "DONE")], {
-            "claude": {"available": True, "remaining_percent": 73, "used_percent": 27,
+            "claude": {"available": True, "state": "fresh", "value": 73, "used_percent": 27,
                        "measured_at": now - 5, "resets_at": now + 86400, "window_minutes": 10080},
         })
         responses["/api/setup"] = {"body": setup_body(missing=("codex", "codex_connection", "harmony_setup_skill"),
@@ -820,9 +823,13 @@ class CompanionPage(BoardFixture):
     def page(self, hash_: str, responses: dict, steps: list, fake_timers: bool = False,
              clipboard_fails: bool = False, storage: dict | None = None, fixture_port: int | None = None) -> dict:
         responses.setdefault("/tour-card-fixtures.json", {"body": json.loads((Path(__file__).parents[1] / "static/tour-card-fixtures.json").read_text())})
+        storage = dict(storage or {})
+        if fixture_port:
+            self.assertEqual(fixture_port, self.httpd.server_address[1])
+            storage["harmony-companion-access"] = self.httpd.operator_token
         source = {"html": self.request("GET", "/")[1].decode(), "script": self.request("GET", "/app.js")[1].decode(),
                   "hash": hash_, "responses": responses, "steps": steps, "fakeTimers": fake_timers,
-                  "clipboardFails": clipboard_fails, "storage": storage or {}, "fixturePort": fixture_port}
+                  "clipboardFails": clipboard_fails, "storage": storage, "fixturePort": fixture_port}
         done_ = subprocess.run(["node", str(HARNESS)], input=json.dumps(source), capture_output=True, text=True,
                                timeout=60, env={**os.environ, "NODE_PATH": NODE_PATH}, check=True)
         out = json.loads(done_.stdout)
@@ -850,11 +857,11 @@ class CompanionPage(BoardFixture):
                     group("claude", "claude-opus-5-5", "writer", (18, 10079, 38085, 77), name="Opus 5.5",
                           share=0.7904, total=48259)])
         now = time.time()
-        quota = {"codex": {"available": True, "remaining_percent": 71, "used_percent": 29,
+        quota = {"codex": {"available": True, "state": "fresh", "value": 71, "used_percent": 29,
                            "resets_at": now + 3 * 86400 + 8 * 3600 + 120, "measured_at": now - 120,
                            "source": "codex app-server account/rateLimits", "window_minutes": 10080,
                            "refresh_error": None},
-                 "claude": {"available": False, "note": "No Claude Code status-line reading captured"}}
+                 "claude": {"available": False, "state": "absent", "note": "No Claude Code status-line reading captured"}}
         shot = self.page("", payloads([seven], [card(7, "In Progress", title="Seven")], quota),
                          [{"snapshot": "s"}])["s"]
 
@@ -865,7 +872,7 @@ class CompanionPage(BoardFixture):
                          ("fresh", "71%", "71", "Resets in 3d 8h"))
         self.assertIn("CodexPlanner / Reviewer71%Weekly allowance left", codex["text"])
         self.assertTrue(codex["measured"].startswith("Measured ") and "2m" in codex["measured"])
-        self.assertEqual((claude["state"], claude["meter"], claude["big"]), ("unavailable", None, None))
+        self.assertEqual((claude["state"], claude["meter"], claude["big"]), ("absent", None, None))
         self.assertEqual(claude["note"], "Weekly allowance unavailable · No Claude Code status-line reading captured")
         self.assertTrue(claude["text"].startswith("ClaudeImplementer / Correction"))
 
@@ -1005,11 +1012,11 @@ class CompanionPage(BoardFixture):
 
     def test_weekly_cards_unavailable_expired_zero_full_and_failed_refresh(self):
         now = time.time()
-        reading = lambda remaining, **extra: {"available": True, "remaining_percent": remaining,  # noqa: E731
+        reading = lambda remaining, **extra: {"available": True, "state": "fresh", "value": remaining,  # noqa: E731
                                               "used_percent": 100 - remaining, "resets_at": None,
                                               "measured_at": now - 30, "source": "s", "window_minutes": 10080,
                                               "refresh_error": None, **extra}
-        quota = {"codex": reading(0), "claude": reading(100, refresh_error="Codex app-server timed out")}
+        quota = {"codex": reading(0), "claude": reading(100, state="stale", refresh_error="Codex app-server timed out")}
         shot = self.page("", payloads([], [], quota), [{"snapshot": "s"}])["s"]
         codex, claude = shot["quota"]["codex"], shot["quota"]["claude"]
         self.assertEqual((codex["big"], codex["meter"], codex["reset"]), ("0%", "0", None))
@@ -1017,35 +1024,36 @@ class CompanionPage(BoardFixture):
         self.assertEqual((codex["state"], claude["state"]), ("fresh", "stale"))
         self.assertIn("· not refreshed: Codex app-server timed out", claude["measured"])
         self.assertTrue(claude["measured"].startswith("Last measured "))
-        # A reset time already passed in the browser: no meter, a calm line instead.
-        quota = {"codex": reading(40, resets_at=now - 5),
+        # The server sends an expired state with historical timestamps but withholds the value.
+        quota = {"codex": reading(40, state="expired", value=None, used_percent=None, resets_at=now - 5),
                  "claude": {"available": False, "state": "expired",
                             "note": "Weekly window has reset; a new reading is needed",
-                            "last_measured_at": now - 9 * 86400}}
+                            "measured_at": now - 932 * 3600}}
         shot = self.page("", payloads([], [], quota), [{"snapshot": "s"}])["s"]
         for provider in ("codex", "claude"):
             card_ = shot["quota"][provider]
             self.assertEqual((card_["state"], card_["meter"], card_["big"]), ("expired", None, None))
             self.assertEqual(card_["note"], "Weekly window has reset · a new reading is needed")
-            self.assertTrue(card_["measured"].startswith("Last measured "))
-        self.assertTrue(shot["quota"]["claude"]["measured"].endswith(" · waiting for the next check"))
+            self.assertNotIn("ago", card_["measured"])
+        self.assertEqual(shot["quota"]["claude"]["measured"], "waiting for the next check")
+        self.assertNotIn("932h", shot["quota"]["claude"]["text"])
         self.assertNotIn("40%", shot["quota"]["codex"]["text"])
         # After a reset, a failed read says why and when the next bounded check is due; the old value stays hidden.
         quota = {"codex": reading(40),
                  "claude": {"available": False, "state": "expired",
                             "note": "Weekly window has reset; a new reading is needed",
-                            "last_measured_at": now - 3 * 86400, "last_resets_at": now - 120,
+                            "measured_at": now - 3 * 86400, "last_resets_at": now - 120,
                             "refresh_error": "Claude /usage did not show a completed refresh",
                             "checked_at": now - 60, "next_check_at": now + 240,
                             "action": "Run claude in a terminal, then wait for the next check"}}
         claude = self.page("", payloads([], [], quota), [{"snapshot": "s"}])["s"]["quota"]["claude"]
         self.assertEqual((claude["state"], claude["meter"], claude["big"]), ("expired", None, None))
-        self.assertIn("· not refreshed: Claude /usage did not show a completed refresh · next check in ",
+        self.assertIn("not refreshed: Claude /usage did not show a completed refresh · next check in ",
                       claude["measured"])
         self.assertNotIn("ago", claude["measured"].split("next check")[1])  # a future attempt, not a past event
         self.assertTrue(claude["text"].endswith("Run claude in a terminal, then wait for the next check"))
         # The same guidance accompanies a reason when there is no reading at all.
-        quota["claude"] = {"available": False, "state": "unavailable", "note": "Claude CLI not found",
+        quota["claude"] = {"available": False, "state": "unreadable", "note": "Claude CLI not found",
                            "action": "Install Claude Code, then restart the Companion"}
         claude = self.page("", payloads([], [], quota), [{"snapshot": "s"}])["s"]["quota"]["claude"]
         self.assertEqual(claude["note"], "Weekly allowance unavailable · Claude CLI not found")
@@ -1061,13 +1069,13 @@ class CompanionPage(BoardFixture):
 
     def test_weekly_pending_fetch_failure_stale_recovery_and_old_reading(self):
         now = time.time()
-        fresh = {"available": True, "state": "fresh", "stale": False, "remaining_percent": 58, "used_percent": 42,
+        fresh = {"available": True, "state": "fresh", "stale": False, "value": 58, "used_percent": 42,
                  "resets_at": now + 86400 + 3600 + 120, "measured_at": now - 20, "source": "s",
                  "window_minutes": 10080, "refresh_error": None}
-        pending = {"available": False, "state": "pending", "note": "Checking weekly allowance"}
-        responses = payloads([], [], {"codex": pending, "claude": {"available": False, "state": "unavailable",
+        pending = {"available": False, "state": "absent", "pending": True, "note": "Checking weekly allowance"}
+        responses = payloads([], [], {"codex": pending, "claude": {"available": False, "state": "absent",
                                                                    "note": "No Claude Code status-line reading captured"}})
-        good = {"body": {"ok": True, "providers": {"codex": fresh, "claude": dict(fresh, remaining_percent=12,
+        good = {"body": {"ok": True, "providers": {"codex": fresh, "claude": dict(fresh, value=12,
                                                                                   used_percent=88)}}}
         shots = self.page("", responses, [
             {"snapshot": "pending"},
@@ -1081,12 +1089,10 @@ class CompanionPage(BoardFixture):
         codex = shots["fresh"]["quota"]["codex"]
         self.assertEqual((codex["state"], codex["big"], codex["reset"]), ("fresh", "58%", "Resets in 1d 1h"))
         self.assertEqual(shots["fresh"]["quota"]["claude"]["big"], "12%")
-        # A failed fetch keeps the last values with their own time, clearly not fresh.
+        # Without a current state from the server, the last percentage is withheld.
         down = shots["down"]["quota"]["codex"]
-        self.assertEqual((down["state"], down["big"], down["meter"]), ("stale", "58%", "58"))
-        self.assertIn("not refreshed: the companion server could not be reached", down["measured"])
-        self.assertTrue(down["measured"].startswith("Last measured "))
-        self.assertIn("Weekly allowance left · last measured", down["text"])
+        self.assertEqual((down["state"], down["big"], down["meter"]), ("unreadable", None, None))
+        self.assertIn("the companion server could not be reached", down["note"])
         self.assertEqual(shots["back"]["quota"]["codex"]["state"], "fresh")
         # The original failure: an older running server without the endpoint (404), no earlier payload.
         old = dict(payloads([], []), **{"/api/quota": {"status": 404, "body": {"ok": False, "error": "no such path"}}})
@@ -1094,24 +1100,23 @@ class CompanionPage(BoardFixture):
         for provider in ("codex", "claude"):
             self.assertEqual(shot["quota"][provider]["note"], "Weekly allowance unavailable · this companion server "
                              "predates weekly allowance; restart the companion")
-        # A reading the server still calls fresh but that is old by the browser's clock: stale.
+        # A browser clock skew does not reclassify the server reading.
         aged = dict(fresh, measured_at=now - 600)
         shot = self.page("", payloads([], [], {"codex": aged, "claude": aged}), [{"snapshot": "s"}])["s"]
-        self.assertEqual(shot["quota"]["codex"]["state"], "stale")
-        self.assertIn("not refreshed: no newer reading", shot["quota"]["codex"]["measured"])
+        self.assertEqual(shot["quota"]["codex"]["state"], "fresh")
         # A source polled every 5 minutes (Claude /usage) says how long it stays current; the layout is the same.
         polled = dict(fresh, measured_at=now - 300, stale_after_seconds=600)
-        late = dict(polled, measured_at=now - 700)
+        late = dict(polled, measured_at=now - 700, state="stale")
         shot = self.page("", payloads([], [], {"codex": late, "claude": polled}), [{"snapshot": "s"}])["s"]
         self.assertEqual((shot["quota"]["claude"]["state"], shot["quota"]["codex"]["state"]), ("fresh", "stale"))
 
     def test_weekly_allowance_is_asked_on_every_live_3s_tick(self):
         # The page opened before the server's background read finished: first answer pending.
         now = time.time()
-        pending = {"available": False, "state": "pending", "note": "Checking weekly allowance"}
-        fresh = {"available": True, "state": "fresh", "remaining_percent": 70, "used_percent": 30, "resets_at": None,
+        pending = {"available": False, "state": "absent", "pending": True, "note": "Checking weekly allowance"}
+        fresh = {"available": True, "state": "fresh", "value": 70, "used_percent": 30, "resets_at": None,
                  "measured_at": now - 5, "source": "s", "window_minutes": 10080, "refresh_error": None}
-        claude = {"available": False, "state": "unavailable", "note": "No Claude Code status-line reading captured"}
+        claude = {"available": False, "state": "absent", "note": "No Claude Code status-line reading captured"}
         good = {"body": {"ok": True, "providers": {"codex": fresh, "claude": claude}}}
         live = "Object.defineProperty(document, 'hidden', {configurable:true, value: "
         shots = self.page("#kanban", payloads([], [], {"codex": pending, "claude": claude}), [
@@ -1121,7 +1126,7 @@ class CompanionPage(BoardFixture):
             {"eval": "__tick(3000)"}, {"snapshot": "next"},
             {"eval": "__tick(3000)"}, {"snapshot": "again"},
             {"eval": "__clock(57000); __tick(3000)"}, {"snapshot": "minute"}], fake_timers=True)
-        self.assertEqual(shots["first"]["quota"]["codex"]["state"], "pending")
+        self.assertEqual(shots["first"]["quota"]["codex"]["state"], "absent")
         self.assertEqual(shots["first"]["fetches"]["/api/quota"], 1)
         self.assertEqual(shots["paused"]["fetches"]["/api/quota"], 1)  # paused Live never fetches
         codex = shots["next"]["quota"]["codex"]
@@ -1133,11 +1138,47 @@ class CompanionPage(BoardFixture):
 
     def test_weekly_allowance_loads_at_startup_on_kanban_too(self):
         now = time.time()
-        reading = {"available": True, "state": "fresh", "remaining_percent": 33, "used_percent": 67, "resets_at": None,
+        reading = {"available": True, "state": "fresh", "value": 33, "used_percent": 67, "resets_at": None,
                    "measured_at": now - 5, "source": "s", "window_minutes": 10080, "refresh_error": None}
         shot = self.page("#kanban", payloads([], [], {"codex": reading, "claude": reading}), [{"snapshot": "s"}])["s"]
         self.assertTrue(shot["visible"]["kanban"])
         self.assertEqual((shot["quota"]["codex"]["state"], shot["quota"]["codex"]["big"]), ("fresh", "33%"))
+
+    def test_quota_and_console_requests_abort_at_their_deadline(self):
+        self.page("", payloads([], []), [{"eval": """
+            (async () => {
+              const timer = window.setTimeout.bind(window);
+              const seen = [];
+              window.setTimeout = (fn, ms) => { seen.push(ms); return timer(fn, 0); };
+              window.fetch = (path, options) => new Promise((resolve, reject) => {
+                if (!options.signal) return reject(new Error('missing signal'));
+                options.signal.addEventListener('abort', () => reject(new Error('aborted')), {once:true});
+              });
+              for (const path of ['/api/quota', '/api/execution-log/2?cursor=demo']) {
+                const result = await __app.api(path).catch(error => error.message);
+                if (result !== 'aborted' || seen.at(-1) !== 10000) throw new Error('missing deadline for ' + path);
+              }
+            })()
+        """}])
+
+    def test_fallback_health_and_running_build_warning_are_visible(self):
+        reading = {"state": "fresh", "value": 33, "used_percent": 67, "source": "status line",
+                   "measured_at": time.time(), "primary_error": "fixture collector timeout"}
+        responses = payloads([], [], {"claude": reading})
+        responses["/api/observability"]["body"]["read_health"] = {"run records": 2, "graphs": 1}
+        responses["/api/observability"]["body"]["sensor_health"] = {"down": 1}
+        responses["/api/mcp-status"] = {"body": {"state": "connected", "clients": 1,
+            "build_version": "0.1.1rc4", "installed_version": "0.1.0rc1", "version_mismatch": True}}
+        shots = self.page("", responses, [{"snapshot": "s"}, {"eval": """
+            if (document.querySelectorAll('#observability-health').length !== 1 ||
+              !document.querySelector('#observability-health').textContent.includes('2 run records, 1 graphs') ||
+              !document.querySelector('#observability-health').textContent.includes('1 Claude sensor down'))
+              throw new Error('missing aggregate health');
+            if (!document.querySelector('#companion-build').textContent.includes('Version mismatch with installed nlh 0.1.0rc1'))
+              throw new Error('missing build mismatch');
+        """}])
+        self.assertEqual(shots["s"]["quota"]["claude"]["big"], "33%")
+        self.assertIn("Claude /usage refresh failed · fixture collector timeout", shots["s"]["quota"]["claude"]["text"])
 
     def test_supported_feed_fixture_through_capture_server_api_and_page(self):
         # SUPPORTED-FEED FIXTURE, not an account reading: the documented status-line payload shape.
@@ -1518,7 +1559,7 @@ class CompanionPage(BoardFixture):
         self.assertEqual(overview["runState"], {"state": "idle", "text": "Ready"})
         self.assertIsNone(overview["chart"])
         self.assertEqual(overview["active"], [])
-        self.assertEqual(overview["phase"], "Phase review-1 · running")
+        self.assertEqual(overview["phase"], "Phase review-1 · unconfirmed")
 
         self.assertEqual(inspect["hash"], "#inspect/2")
         self.assertEqual(inspect["visible"], {"observability": False, "kanban": False, "inspect": True})
@@ -1528,7 +1569,7 @@ class CompanionPage(BoardFixture):
                      "Usage by provider and model", "Usage by role", "requested gpt-5.5", "Task total",
                      "Cached share", "Cache write", "Est. list cost (not a charge)",
                      # Only requested (no reported id in the record): the Inspect model cell says so.
-                     "Opus 5.5 (claude-opus-5-5) (requested; not reported)", "running (unconfirmed)"):
+                     "Opus 5.5 (claude-opus-5-5) (requested; not reported)", "Activity unconfirmed"):
             self.assertIn(text, inspect["inspect"])
         self.assertEqual(inspect["inspectTables"], 3)
 
@@ -1727,6 +1768,12 @@ def queue_read(board: dict) -> dict:
 def run_browser(test: unittest.TestCase, chrome: str | None = None, timeout: int = 180, **harness) -> dict:
     """Run the Chrome harness. A machine that cannot start Chrome (a sandboxed run) skips, naming why: a skip here
     means this check did not run, not that the layout passed. A page that fails still fails."""
+    if harness.get("origin") and "operatorAccess" not in harness:
+        httpd = getattr(test, "httpd", None)
+        if httpd and harness["origin"] == httpd.url:
+            harness["operatorAccess"] = httpd.operator_token
+        else:
+            harness["operatorAccess"] = operator_access(harness["origin"])
     done_ = subprocess.run(["node", str(BROWSER_HARNESS)], capture_output=True, text=True, timeout=timeout,
                            input=json.dumps({"chrome": chrome or CHROME, **harness}))
     if done_.returncode == CHROME_UNAVAILABLE:
@@ -1734,6 +1781,22 @@ def run_browser(test: unittest.TestCase, chrome: str | None = None, timeout: int
                       + done_.stderr.strip().splitlines()[0][:300])
     test.assertEqual(done_.returncode, 0, done_.stderr[-3000:])
     return json.loads(done_.stdout)
+
+
+def operator_access(origin):
+    from urllib.parse import unquote, urlsplit
+    from harmony.codex_bridge import active_companions, operator_page
+
+    target = urlsplit(origin)
+    if target.hostname not in ("127.0.0.1", "localhost"):
+        return None
+    registration = next((row for row in active_companions() if row["port"] == target.port), None)
+    if registration:
+        uri = urlsplit(operator_page(registration))
+        if uri.scheme == "file":
+            match = re.search(r"#access=([A-Za-z0-9_-]{43})", Path(unquote(uri.path)).read_text())
+            return match[1] if match else None
+    return None
 
 
 class ChromeLaunchFailure(unittest.TestCase):
@@ -2098,7 +2161,7 @@ def report_scenario(name: str) -> tuple[int, dict]:
                           model="claude-opus-5-5", active=True)]
         item["execution"] = {"state": "running", "label": "Running", "active": True, "node": "implement",
                              "run_id": "75-w1-implement-5f32e560", "workflow_id": "75-w1",
-                             "recorder_activity": [{"role": "writer", "state": "running"}]}
+                             "recorder_activity": [{"role": "writer", "state": "running", "telemetry_state": {"state": "fresh"}}]}
     elif name in ("superseded", "rerun"):
         # A review passed after failures: only a later passing run of the same command resolves a failed check.
         rerun = name == "rerun"
@@ -2144,7 +2207,7 @@ def report_scenario(name: str) -> tuple[int, dict]:
         live_runs = [live("83-w1-implement", "claude", "writer", T(2, 0), active=True)]
         item["execution"] = {"state": "running", "label": "Running", "active": True, "node": "implement",
                              "run_id": "83-w1-implement", "workflow_id": "83-w1",
-                             "recorder_activity": [{"role": "writer", "state": "running"}]}
+                             "recorder_activity": [{"role": "writer", "state": "running", "telemetry_state": {"state": "fresh"}}]}
     report = {"task_id": task_id, "objective": brief, "acceptance_criteria": criteria or ["The report is readable."], "runs": runs,
               "checks": checks, "reviews": reviews, "gaps": ["Codex token usage was not recorded."],
               "changes": [{"file": "harmony/task-board/static/styles.css", "kind": "edit", "before": HIDDEN["edit excerpt"],
@@ -2414,7 +2477,7 @@ def execution(state, workflow, *, node=None, run_id=None, activity=(), settings=
 
 
 def recorder(run_id, role, state="running"):
-    return {"run_id": run_id, "role": role, "state": state,
+    return {"run_id": run_id, "role": role, "state": state, "telemetry_state": {"state": "fresh"},
             "basis": "recorder process alive" if state == "running" else "recorder process not checkable"}
 
 
@@ -2863,6 +2926,7 @@ class LiveInspectTiming(unittest.TestCase):
     def setUp(self) -> None:
         import urllib.request
         self.origin = os.environ["HARMONY_LIVE_COMPANION"].rstrip("/")
+        self.access = operator_access(self.origin)
         self.task = os.environ.get("HARMONY_LIVE_TASK", "102")
         self.other = os.environ.get("HARMONY_LIVE_SWITCH_TASK", "93")
         self.rounds = int(os.environ.get("HARMONY_LIVE_ROUNDS", "2"))
@@ -2875,7 +2939,11 @@ class LiveInspectTiming(unittest.TestCase):
         import urllib.error
         start = time.perf_counter()
         try:
-            with self.opener.open(self.origin + path, timeout=180) as response:
+            import urllib.request
+            request = urllib.request.Request(self.origin + path)
+            if access := self.access:
+                request.add_unredirected_header("Authorization", "Bearer " + access)
+            with self.opener.open(request, timeout=180) as response:
                 status, size = response.status, len(response.read())
         except urllib.error.HTTPError as exc:
             status, size = exc.code, len(exc.read())

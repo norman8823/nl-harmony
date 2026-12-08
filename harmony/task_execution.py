@@ -2577,11 +2577,11 @@ def _settled_interruption(active: dict, outcome: str, reason: str, now: str, run
     Within its limit it stays `stopped`, marked for `resume_interrupted`, and its
     card stays In Progress. Past the limit, or for a provider failure that another
     run cannot fix, it ends as it would have, with the escalation stated. Everything
-    else (and a Start outside the queue, which nothing would resume) is unchanged.
+    else is unchanged.
     """
     limits = _limits(active)
     interrupted = outcome in TRANSIENT_OUTCOMES or (outcome == "stopped" and reason.startswith(WORKER_ENDED))
-    if not (limits and interrupted and (str(active.get("request_id")).startswith("queue-") or active.get("transition_id"))):
+    if not (limits and interrupted):
         return outcome, reason
     used = _recovery(active)["recovery_retries"]
     failure = {"class": task_recovery.PROVIDER, "retryable": True}
@@ -2607,7 +2607,8 @@ def _environment_hold(board, task_id, active):
         if attempt.get('role') not in ('writer', 'correction', 'validator') or not hold.get('diagnosis'):
             return None
         return hold
-    latest = (_recovery(active)['events'] or [{}])[-1]
+    latest = next((event for event in reversed(_recovery(active)['events'])
+                   if event.get('kind') != 'environment_retry'), {})
     return latest if latest.get('kind') == 'escalation' and latest.get('classification') in (task_recovery.RUNTIME, task_recovery.MISSING_EVIDENCE) else None
 
 
@@ -2633,7 +2634,7 @@ def recovery_stop_sha(active):
 
 
 def _resume_environment(board, config, task_id, workflow_id, resolution, *, live, now, probe, admit, actor,
-                        verify_environment=False, from_worker_exit=False):
+                        verify_environment=False, from_worker_exit=False, standalone=False):
     """Verify an unchanged environment hold, then use normal token dispatch.
 
     Validation holds the worker lock, outside board/ledger locks. Both sides of
@@ -2668,6 +2669,10 @@ def _resume_environment(board, config, task_id, workflow_id, resolution, *, live
                 and preceding.get('run_id') and preceding['run_id'] == hold.get('run_id')
                 and 'worker_readiness' in (hold['diagnosis'].get('reason') or '')):
             readiness = preceding
+    retry_limit = 'recovery_retries' if readiness else 'validation_retries'
+    if from_worker_exit and (not hold or hold.get('kind') != 'escalation'
+            or (readiness and readiness.get('run_id')) or resolution is not None):
+        return refused('Automatic recovery requires an independently verifiable environment stop')
     contract = (active_validation(active.get('settings') or {}) or {}).get('restoration')
     automatic = False
     if resolution is None and contract and readiness:
@@ -2741,6 +2746,12 @@ def _resume_environment(board, config, task_id, workflow_id, resolution, *, live
                 problems.append('Task placement does not permit continuation')
             occupied = task_queue.slot_problem(board, live, probe_workers=True, exclude=task_id) or (admit() if admit else None)
             if occupied: problems.append(occupied)
+            if from_worker_exit:
+                queue = task_queue.QueueStore(board.workflow).load()
+                if problem := dispatch_problem(board, task_id, current, ledger, queue):
+                    problems.append(problem)
+                if queue.get('operator_pause'):
+                    problems.append('Automatic dispatch is paused')
             if current.get('graph_created_at') is not None:
                 problems += graph_problems(_load_graph(board, task_id)[0], current['settings'], current)
             budget = effective_budget(current)
@@ -2772,9 +2783,16 @@ def _resume_environment(board, config, task_id, workflow_id, resolution, *, live
             if problems: return refused('; '.join(problems))
             current = copy.deepcopy(ledger['active'])
             if from_worker_exit:
-                if current.get('automatic_environment_review'):
-                    return refused('Harmony has already attempted automatic recovery for this workflow')
-                ledger['active']['automatic_environment_review'] = {'stop_sha': resolution['stop_sha'], 'at': now}
+                previous = current.get('automatic_environment_review') or {}
+                if previous.get('stop_sha') == resolution['stop_sha']:
+                    return refused('Harmony has already attempted automatic recovery for this stop')
+                limits = _limits(current) or {}
+                if _recovery(current)[retry_limit] >= limits.get(retry_limit, 0):
+                    return refused('The approved retry limit for automatic environment recovery is reached')
+                row = ledger['active']
+                row['automatic_environment_review'] = {'stop_sha': resolution['stop_sha'], 'at': now}
+                row['recovery'] = _recovery_event(row, 'environment_retry', hold['reason'], now, spend=retry_limit,
+                                                  classification=hold['classification'], stop_sha=resolution['stop_sha'])
                 ls.write(ledger)
             plan = current.get('evidence_plan')
             readiness_hold = readiness is not None
@@ -2863,6 +2881,10 @@ def _resume_environment(board, config, task_id, workflow_id, resolution, *, live
                     event['retry_after_run'] = last['run_id']
             if verify_environment:
                 event['resolution_source'] = 'approved_environment_recheck'
+            if from_worker_exit:
+                event['automatic'] = True
+                if standalone:
+                    event['standalone'] = True
             current['recovery'] = _recovery_event(current, 'decision_resolution' if budget_claim or review_estimate else 'environment_resolution', resolution['note'], now, **event)
             current['recovery_resume'] = {**event, 'placement': {k: metadata.get(k) for k in ('revision', 'stage', 'gate', 'next_action')}}
             current.pop('interruption', None)
@@ -2914,7 +2936,7 @@ def _project_pause_placement(board, task_id, active, ticket):
 
 def resume_interrupted(board, config: dict, task_id: int, workflow_id: str, *, live=(), now: str, probe=None,
                        environment_resolution=None, admit=None, actor="execution-recovery", explicit=False,
-                       verify_environment=False, from_worker_exit=False) -> dict:
+                       verify_environment=False, from_worker_exit=False, standalone=False) -> dict:
     """Shared recovery: verify a stopped workflow before restoring dispatch_pending.
 
     Holds no worker (the lock proves it) and starts nothing itself; the same
@@ -2927,7 +2949,8 @@ def resume_interrupted(board, config: dict, task_id: int, workflow_id: str, *, l
 
     board, config = task_projects.context(board, config, task_id)
     from . import task_budget
-    extended = task_budget.activate(board, config, task_id, actor=actor, now=now, live=live, probe=probe)
+    extended = None if from_worker_exit else task_budget.activate(
+        board, config, task_id, actor=actor, now=now, live=live, probe=probe)
     if extended and extended.get('outcome') == 'busy':
         return extended
     ledger_store = Ledger(board.workflow, task_id)
@@ -2940,19 +2963,22 @@ def resume_interrupted(board, config: dict, task_id: int, workflow_id: str, *, l
             (_environment_hold(board, task_id, snapshot) or held_decision(board, task_id, snapshot) or (not snapshot.get('interruption') and not explicit and not budget_restore and not project_restore))):
         return _resume_environment(board, config, task_id, workflow_id, environment_resolution,
                                    live=live, now=now, probe=probe, admit=admit, actor=actor,
-                                   verify_environment=verify_environment, from_worker_exit=from_worker_exit)
+                                   verify_environment=verify_environment, from_worker_exit=from_worker_exit,
+                                   standalone=standalone)
     worker = _worker_lock(board.workflow, task_id)
     if worker is None:
         return {'outcome': 'busy', 'dispatch': False, 'message': 'Worker ownership is live or uncertain'}
     try:
         if runner_lives(task_id, workflow_id):
             return {'outcome': 'busy', 'dispatch': False, 'message': 'Worker/supervisor ownership is live or uncertain'}
-        return _resume_interruption(board, config, task_id, workflow_id, live=live, now=now, probe=probe, admit=admit, explicit=explicit, stop_sha=recovery_stop_sha(snapshot))
+        return _resume_interruption(board, config, task_id, workflow_id, live=live, now=now, probe=probe, admit=admit,
+                                    explicit=explicit, stop_sha=recovery_stop_sha(snapshot), standalone=standalone)
     finally:
         worker.close()
 
 
-def _resume_interruption(board, config, task_id, workflow_id, *, live, now, probe, admit, explicit, stop_sha):
+def _resume_interruption(board, config, task_id, workflow_id, *, live, now, probe, admit, explicit, stop_sha,
+                         standalone=False):
     """Provider interruption recovery, with the caller holding the worker lock."""
     ledger_store = Ledger(board.workflow, task_id)
     with store._Lock(board.lock_path), ledger_store.locked():
@@ -2980,6 +3006,12 @@ def _resume_interruption(board, config, task_id, workflow_id, *, live, now, prob
         if occupied and not barrier:
             return {"outcome": "waiting", "dispatch": False, "message": "Approved; checkout busy: " + occupied}
         problems = [barrier] if barrier else []
+        if not explicit:
+            queue = task_queue.QueueStore(board.workflow).load()
+            if problem := dispatch_problem(board, task_id, active, ledger, queue):
+                problems.append(problem)
+            if queue.get('operator_pause'):
+                problems.append('Automatic dispatch is paused')
         metadata = store._normalise_board(ticket.get('board'), ticket)
         budget_restore = budget_resume_placement(active, metadata)
         project_restore = _project_pause_placement(board, task_id, active, ticket)
@@ -3010,7 +3042,9 @@ def _resume_interruption(board, config, task_id, workflow_id, *, live, now, prob
             result = {"outcome": "refused", "dispatch": False, "message": reason}
         else:
             metadata = store._normalise_board(ticket.get('board'), ticket)
-            active['recovery_resume'] = {'placement': {k: metadata.get(k) for k in ('revision', 'stage', 'gate', 'next_action')}}
+            active['recovery_resume'] = {'placement': {k: metadata.get(k) for k in ('revision', 'stage', 'gate', 'next_action')},
+                                         **({'automatic': True} if not explicit else {}),
+                                         **({'standalone': True} if standalone else {})}
             active.pop("interruption", None)
             if project_restore:
                 active.pop("project_pause", None)
@@ -3983,6 +4017,13 @@ def dispatch_problem(board, task_id, active, ledger, queue):
     current = queue.get('current') or {}
     queued = current.get('task_id') == task_id and (current.get('workflow_id') == active['workflow_id']
                                                   or current.get('request_id') == active.get('request_id'))
+    recovery = active.get('recovery_resume') or {}
+    if recovery.get('automatic') and (queue.get('operator_pause') or queue.get('orchestration_stop')):
+        return 'Automatic recovery is paused. Resume explicitly before retrying the launch.'
+    if recovery.get('standalone') and not queued and (
+            current or queue.get('paused') or any(row['task_id'] == task_id
+                for row in queue['entries'] + queue.get('parked', []))):
+        return 'Queue placement changed during standalone recovery; review the held workflow before continuing.'
     if not scoped:
         if problem := project_settings.managed_problem(board, task_id):
             return problem
@@ -5424,6 +5465,8 @@ def _phase_prompt(board, task_id: int, role: str, ticket: dict, graph: dict, set
                              "It must return HARMONY_READINESS_RESULT with ok=true before proceeding. "
                              "On denial/failure stop and name the environment requirement; do not change permissions, "
                              "substitute databases or omit checks. Undeclared fixture availability remains unknown. "
+                             "Use the recorded probe results for dependency checks and read evidence files directly. "
+                             "Do not rerun probe internals or combine them with other shell commands. "
                              "Readiness is not a validation pass or an independent review.\n")
         prompt, baseline = runtime_note + prompt, runtime_note + baseline
     if board.project_root.resolve() != board.board_root.resolve():
@@ -5998,7 +6041,7 @@ def _drive(board, task_id, workflow_id, token, runs_dir, invoke, config, live, h
             if cancel_barrier(board, task_id, ledger_store.load()):
                 raise _Stop("stopped", "Managed execution interrupted; resume explicitly")
             if kind == "success" and role in ("writer", "correction"):
-                diagnosis = task_recovery.worker_diagnosis(final_text(runs_dir / f"{run_id}.stream.jsonl"))
+                diagnosis = _writer_diagnosis(current["attempts"][-1], runs_dir)
                 if diagnosis:
                     reason = diagnosis["reason"] + " Decision needed: " + diagnosis["decision_needed"]
                     update(recovery=_recovery_event(current, "decision", reason, _now(), run_id=run_id, diagnosis=diagnosis))
@@ -6051,6 +6094,22 @@ def claim_verifier(board, active: dict, attempt: dict, ticket: dict | None, know
         findings, plan, known(), judged if runtime is not None else None, served=served, runtime=runtime, project_root=board.project_root, settings=settings)
 
 
+def _writer_diagnosis(attempt: dict, runs_dir: Path) -> dict | None:
+    if attempt.get("role") not in ("writer", "correction") or attempt.get("state") != "recorded":
+        return None
+    return task_recovery.worker_diagnosis(final_text(runs_dir / f"{attempt['run_id']}.stream.jsonl"))
+
+
+def _settle_writer_decision(active: dict, attempt: dict, runs_dir: Path, now: str) -> str | None:
+    diagnosis = _writer_diagnosis(attempt, runs_dir)
+    if not diagnosis or any(e.get("kind") == "decision" and e.get("run_id") == attempt["run_id"]
+                            for e in _recovery(active)["events"]):
+        return None
+    reason = diagnosis["reason"] + " Decision needed: " + diagnosis["decision_needed"]
+    active["recovery"] = _recovery_event(active, "decision", reason, now, run_id=attempt["run_id"], diagnosis=diagnosis)
+    return reason
+
+
 def _settle_attempt(board, gstore, key: str, active: dict, attempt: dict, runs_dir: Path,
                     known: dict | None = None) -> tuple[str, str]:
     """Settle reconcile's in-flight attempt from its own evidence: the workflow outcome.
@@ -6085,6 +6144,8 @@ def _settle_attempt(board, gstore, key: str, active: dict, attempt: dict, runs_d
         active["recovery"] = _recovery_event(active, "escalation", result["environment_failure"], _now(),
             classification=task_recovery.RUNTIME, boundary="worker_readiness", role=attempt.get("role"), run_id=attempt["run_id"])
     active["graph_revision"] = result["graph"]["revision"]
+    if kind == "success" and (reason := _settle_writer_decision(active, attempt, runs_dir, _now())):
+        return "stopped", reason
     if not result["stop"] and task_graph.node(result["graph"], "release")["state"] != "completed":
         # Reconciliation routes a recorded scope or permission question exactly as the worker would have.
         decision = decision_needed(board, int(key), active["attempts"], _recovery(active))
@@ -6096,7 +6157,7 @@ def _settle_attempt(board, gstore, key: str, active: dict, attempt: dict, runs_d
                    "remaining phases did not run")
 
 
-def _between_phases(board, task_id: int, active: dict, now: str) -> tuple[str, str]:
+def _between_phases(board, task_id: int, active: dict, now: str, runs_dir: Path) -> tuple[str, str]:
     """The outcome of a worker lost after its last attempt was settled and before the next phase began.
 
     A review it already recorded is routed exactly as the worker would have routed it: a scope or permission
@@ -6105,6 +6166,8 @@ def _between_phases(board, task_id: int, active: dict, now: str) -> tuple[str, s
     graph, _ = _load_graph(board, task_id)
     if isinstance(graph, dict) and task_graph.node(graph, "release")["state"] != "completed":
         attempts = [a for a in active.get("attempts") or [] if isinstance(a, dict)]
+        if attempts and (reason := _settle_writer_decision(active, attempts[-1], runs_dir, now)):
+            return "stopped", reason
         decision = decision_needed(board, task_id, attempts, _recovery(active))
         if decision:
             active["recovery"], outcome, reason = _decision_stop(active, decision, graph, now)
@@ -6202,7 +6265,7 @@ def _settle(board, task_id: int, ledger_store: Ledger, ledger: dict, runs_dir, a
                     or [(n["type"], n["id"]) for n in task_graph.ready_nodes(graph)]
                     != [("review", amendment.get("next_node"))]):
                 return False
-        outcome = _between_phases(board, task_id, active, now)
+        outcome = _between_phases(board, task_id, active, now, runs_dir)
     elif attempt["run_id"] in activity:
         return False  # its recorder run is live or cannot be established as stopped
     else:
